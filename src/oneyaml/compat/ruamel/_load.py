@@ -144,10 +144,9 @@ def fix_scalars(plain: Any, handle: Any, d: int, digits_cap: int, types: bool = 
                     if type(new) is dict and id(new) not in seen:
                         seen.add(id(new))
                         stack.append((new, (*path, k if step is None else str(k))))
-            elif t is dict or t is list:
-                if id(v) not in seen:
-                    seen.add(id(v))
-                    stack.append((v, (*path, k if step is None else str(k))))
+            elif (t is dict or t is list) and id(v) not in seen:
+                seen.add(id(v))
+                stack.append((v, (*path, k if step is None else str(k))))
     return plain
 
 
