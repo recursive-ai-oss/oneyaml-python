@@ -64,8 +64,8 @@ through `PUBLICTEXT_PATTERNS`; you do not need that list to run the gate.
   checks the links in those pages.
 - **No hand-typed numbers.** Benchmark and conformance figures in the documentation are
   generated, between `<!-- generated:... -->` and `<!-- end generated -->` markers. Do not edit
-  inside them; the oneyaml-kit `bin/bench readme` command writes them from a benchmark and
-  conformance result.
+  inside them; the maintainers write them from the results of our benchmark and conformance
+  suites, which are not published.
 - **A changelog line** under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for anything a user
   can see. Mark breaking changes.
 - **No crash on any input.** Input must never crash the interpreter, hang, or make the native

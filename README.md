@@ -111,8 +111,7 @@ control, pass `limits=oneyaml.Limits.untrusted()`.
 - **Contributing and security:** [CONTRIBUTING.md](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/CONTRIBUTING.md),
   [SECURITY.md](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/SECURITY.md),
   [CODE_OF_CONDUCT.md](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/CODE_OF_CONDUCT.md).
-- **The oneyaml family:** [oneyaml-kit](https://github.com/recursive-ai-oss/oneyaml-kit),
-  the shared conformance and benchmark kit, and oneyaml for
+- **The oneyaml family:** oneyaml for
   [Rust](https://github.com/recursive-ai-oss/oneyaml-rust) (the parsing
   engine behind the native backend), [Go](https://github.com/recursive-ai-oss/oneyaml-go)
   and [C#](https://github.com/recursive-ai-oss/oneyaml-csharp).

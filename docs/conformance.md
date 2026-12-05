@@ -3,9 +3,9 @@
 How oneyaml scores against the [yaml-test-suite](https://github.com/yaml/yaml-test-suite) and the
 oneyaml family's own cases, on each backend, and every case it does not pass.
 
-The cases run through [oneyaml-kit](https://github.com/recursive-ai-oss/oneyaml-kit), which drives
+The cases run through our conformance suite, which drives
 the library through its event stream, `loads_all`, `dumps`, `parse`, `Document.patch` and
-`Document.merge_patch`. Each backend is run and scored as a library of its own. The kit's own cases
+`Document.merge_patch`. Each backend is run and scored as a library of its own. Our own cases
 cover what the suite does not: the Core schema, edits and their exact bytes, patches, limits and
 error positions.
 
@@ -20,7 +20,7 @@ error positions.
 
 ## Known deviations
 
-Each case the library does not pass is listed with its reason. The kit fails the run if a case
+Each case the library does not pass is listed with its reason. The suite fails the run if a case
 not on this list fails, or if a listed case starts to pass.
 
 <!-- generated:conformance-deviations -->
@@ -36,7 +36,5 @@ the real libraries.
 
 ## Reproducing the results
 
-From a checkout of [oneyaml-kit](https://github.com/recursive-ai-oss/oneyaml-kit), with this
-package installed in the kit's Python environment, its
-[running guide](https://github.com/recursive-ai-oss/oneyaml-kit/blob/main/docs/running.md) shows
-how to run the conformance cases for the `oneyaml-python` and `oneyaml-python-pure` adapters.
+The conformance suite is not published. The maintainers run its cases for the `oneyaml-python` and
+`oneyaml-python-pure` adapters for each release and paste the report above.
