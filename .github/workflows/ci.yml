@@ -3,9 +3,10 @@ name: ci
 # Linux only: the public-text and secret checks (they need the repository history and a secret) and the suite on Python 3.13 with both
 # backends. Formatting and static analysis, the other interpreters and PyPy, and the wheel builds run on self-hosted test machines and
 # report as commit statuses (`matrix/*`). release.yml builds and audits every wheel itself.
+# Runs on pushes to main and on pull requests; release candidates and other branches are tested on the self-hosted test machines.
 on:
   push:
-    branches: [main, 'ci-check/**']
+    branches: [main]
   pull_request:
 
 permissions:
