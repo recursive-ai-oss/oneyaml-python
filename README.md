@@ -9,7 +9,6 @@ changes; a native backend and a pure-Python one sit behind the same API.
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/LICENSE-MIT)
 
 <!-- generated:bench-chart -->
-[Full results, with memory and the method →](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/performance.md)
 <!-- end generated -->
 
 ## Why oneyaml
@@ -41,9 +40,11 @@ changes; a native backend and a pure-Python one sit behind the same API.
 
 ## Install
 
-oneyaml isn't on PyPI. To try it, install from a clone:
+oneyaml isn't on PyPI. To try it, install from a clone (the install
+compiles the native backend, so it needs a Rust toolchain):
 
 ```sh
+git clone https://github.com/recursive-ai-oss/oneyaml-python
 pip install ./oneyaml-python
 ```
 
@@ -105,8 +106,7 @@ control, pass `limits=oneyaml.Limits.untrusted()`.
   (`yes`, octal, base-60 numbers, dates, merge keys).
 - **Choosing a library:** [how oneyaml compares](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/comparison.md),
   including where the others win.
-- **Evidence:** [performance](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/performance.md),
-  [conformance](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/conformance.md).
+- **Evidence:** [conformance](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/conformance.md).
 - **Releases:** [changelog](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/CHANGELOG.md).
 - **Contributing and security:** [CONTRIBUTING.md](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/CONTRIBUTING.md),
   [SECURITY.md](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/SECURITY.md),
