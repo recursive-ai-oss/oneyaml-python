@@ -35,7 +35,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/recursive-ai-oss/oneyaml-python"
+Homepage = "https://recursiveai.org/oneyaml/"
 Repository = "https://github.com/recursive-ai-oss/oneyaml-python"
 Documentation = "https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/guide.md"
 Issues = "https://github.com/recursive-ai-oss/oneyaml-python/issues"
