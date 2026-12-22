@@ -184,8 +184,10 @@ print(oneyaml.loads(
 With `merge_keys`, a mapping's own entries win over merged ones, and in a list of mappings
 (`<<: [*a, *b]`) the first wins. Only a plain `<<` merges; a quoted `"<<"` is an ordinary key. A
 repeated key is still an error, and merged entries count against the alias limits. For a `!!`
-tag, `tags` takes the full form, such as `"tag:yaml.org,2002:timestamp"`. A read with any of the
-three options takes a slower path than a plain one.
+tag, `tags` takes the full form, such as `"tag:yaml.org,2002:timestamp"`. The calls to
+`parse_float` and `tags` functions are what a read with them costs on top of a plain one, unless
+a result lands in a mapping key, in a `<<` value or behind an alias: such a document is read a
+slower way.
 
 The [PyYAML compat module](migrating-from-pyyaml.md) and the `typ="safe"` mode of the
 [ruamel.yaml compat module](migrating-from-ruamel.md) apply merge keys as those libraries do.
@@ -408,6 +410,43 @@ spec:
 A new entry copies the layout of its siblings, block or flow and indentation. `del`,
 `pop`, `insert`, `update` and the other methods of `dict` and `list` work on views too.
 
+### Styles, positions and comments
+
+A mapping view also has `insert(position, key, value)`, which counts positions as `list.insert`
+does. A wrapper around a value, at any depth inside what you assign, says how to write it:
+`Literal`, `Folded`, `SingleQuoted`, `DoubleQuoted` and `Plain` for strings, `Flow` and `Block`
+for collections. A wrapper chooses only the layout, so what reads back is the value inside it;
+a style that cannot hold the value there gives way to one that can (a block scalar inside
+`[...]` becomes double-quoted). `dumps` honours the wrappers too, and patches ignore them.
+
+`set_comment(key, eol=..., above=...)` writes the comment at the end of an entry's line and the
+lines above it (`key` is an index in a sequence). A string replaces what is there, `None`
+removes it, and what you leave out stays. A comment that would have no place, such as one at the
+end of an item in a one-line `[...]`, is a `YAMLError` and changes nothing.
+
+```python
+import oneyaml
+
+doc = oneyaml.parse("""\
+name: api  # public
+replicas: 1
+""")
+doc.insert(1, "script", oneyaml.Literal("make build\nmake test\n"))
+doc["ports"] = oneyaml.Flow([80, 443])
+doc.set_comment("replicas", eol="scale here", above="one per zone")
+print(doc, end="")
+```
+
+```text
+name: api  # public
+script: |
+  make build
+  make test
+# one per zone
+replicas: 1 # scale here
+ports: [80, 443]
+```
+
 Views hold no data of their own: each is a path from the root, read again on every use. After an
 edit removes or replaces the node a view stands for, using the view raises `StaleViewError`
 instead of reading whatever is there now:
@@ -508,7 +547,7 @@ flow !settings base Position(line=1, column=7)
 `.comment` on a document or a view gives the comment that belongs to the node, as written, or
 `None`: the comment at the end of its line, else the comment lines just above it. A mapping entry
 owns the comments around its key, so a collection under a key reads the comment after the colon.
-Comments are read-only.
+`set_comment` writes them ([styles, positions and comments](#styles-positions-and-comments)).
 
 A scalar reads as plain data and has no `.comment`. `doc.locate(path)` reports where any node is,
 scalars included, as a `Location`: the 1-based `line` and `column` where it starts, `end_line` and

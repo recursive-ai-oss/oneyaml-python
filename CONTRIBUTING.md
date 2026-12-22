@@ -46,9 +46,9 @@ repository:
 GATE_WORK=../oneyaml-gate python tools/gate.py
 ```
 
-It runs `ruff check`, `ruff format --check`, `cargo fmt` and `cargo clippy`, builds and installs the
-native module, runs the tests on the native and then the pure backend, builds the pure-Python
-wheel, and checks the text and secrets of the tree. CI runs the same checks, with the tests on
+It runs `ruff check`, `ruff format --check`, a `mypy` check of the public API, `cargo fmt` and
+`cargo clippy`, builds and installs the native module, runs the tests on the native and then the
+pure backend, builds the pure-Python wheel, and checks the text and secrets of the tree. CI runs the same checks, with the tests on
 every Python version it supports. Its text check also reads a pattern list that CI supplies
 through `PUBLICTEXT_PATTERNS`; you do not need that list to run the gate.
 

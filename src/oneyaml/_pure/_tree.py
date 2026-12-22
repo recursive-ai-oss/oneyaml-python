@@ -597,7 +597,9 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
             j = v + sz[v]
         return -1, -1
     hits = []
-    collection = isinstance(tok, (tuple, FrozenMapping))
+    collection = isinstance(tok, (tuple, FrozenMapping)) or (
+        isinstance(tok, Tagged) and not isinstance(tok.value, str)
+    )
     while j < end:
         v = j + sz[j]
         t = follow(doc, j)
@@ -885,7 +887,7 @@ def _make_map(doc: Doc, row: int, items: list) -> dict:
                 raise _Fail("the mapping has a duplicate key", "duplicate-key", doc.st[row])
             raise _Fail(
                 "two keys are different in YAML but equal in Python (1, 1.0 and true), "
-                "so they cannot share a dict",
+                "so they cannot share a dict; quote one of them to make it a string",
                 "other",
                 doc.st[row],
             )

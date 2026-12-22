@@ -68,6 +68,7 @@ class Limits:
     scalar_size: int | None
     documents: int | None
     int_digits: int | None
+    _native: tuple[int, ...]
 
     def __init__(
         self,
@@ -99,11 +100,14 @@ class Limits:
             "documents": documents,
             "int_digits": int_digits,
         }
-        for name, value in values.items():
-            object.__setattr__(self, name, value)
+        for name, field in values.items():
+            object.__setattr__(self, name, field)
         nf, nfloor = _pair(alias_nodes)
         bf, bfloor = _pair(alias_bytes)
-        none = lambda v: _NONE if v is None else v  # noqa: E731
+
+        def none(v: int | None) -> int:
+            return _NONE if v is None else v
+
         # The tuple the native module reads, built once.
         object.__setattr__(
             self,

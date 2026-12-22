@@ -22,16 +22,17 @@ def detect(data: bytes) -> tuple[str, int]:
     for bom, codec in _BOMS:
         if data.startswith(bom):
             return codec, len(bom)
+    # Without a mark, the zero bytes of the first character tell (in the order of the table).
     head = data[:4]
     if len(head) == 4:
-        if not head[0] and not head[1] and not head[2] and head[3]:
+        if head[:3] == b"\0\0\0":
             return "utf-32-be", 0
-        if head[0] and not head[1] and not head[2] and not head[3]:
+        if head[1:] == b"\0\0\0":
             return "utf-32-le", 0
     if len(head) >= 2:
-        if not head[0] and head[1]:
+        if not head[0]:
             return "utf-16-be", 0
-        if head[0] and not head[1]:
+        if not head[1]:
             return "utf-16-le", 0
     return "utf-8", 0
 
@@ -55,7 +56,9 @@ def decode(data: bytes | bytearray | memoryview | str) -> str:
         breaks = _BREAKS.findall(before)
         if breaks:
             line = 1 + len(breaks)
-            column = len(_BREAKS.split(before)[-1]) + 1
+            last = _BREAKS.split(before)[-1]
         else:
-            line, column = 1, len(before) + 1
+            line, last = 1, before
+        # A byte order mark that opens a line is no column.
+        column = len(last.lstrip("\ufeff")) + 1
         raise make_error(f"invalid {codec} input: {exc.reason}", "encoding", line, column) from None

@@ -20,6 +20,7 @@ class Tagged:
     __slots__ = ("_hash", "tag", "value")
     tag: str
     value: Any
+    _hash: int | None
 
     def __init__(self, tag: str, value: Any) -> None:
         object.__setattr__(self, "tag", tag)
@@ -104,6 +105,29 @@ class FrozenMapping(Mapping):
 
 
 _MISSING = object()
+
+
+def tagged_parts(node: Tagged) -> tuple[Any, Any]:
+    """The stored tag and value of a ``Tagged``, for the writers. One made without running
+    ``__init__`` has neither, which is a ``TypeError`` like any other value that cannot be
+    written."""
+    try:
+        slots = Tagged.__dict__
+        return slots["tag"].__get__(node), slots["value"].__get__(node)
+    except AttributeError:
+        raise TypeError("a Tagged without a tag and a value is not YAML serializable") from None
+
+
+def frozen_entries(mapping: FrozenMapping) -> dict:
+    """The dict behind a ``FrozenMapping``, for the writers. A ``TypeError`` when the slot is
+    unset or no longer holds a dict."""
+    try:
+        items = FrozenMapping.__dict__["_items"].__get__(mapping)
+    except AttributeError:
+        items = None
+    if not isinstance(items, dict):
+        raise TypeError("a FrozenMapping without a dict of entries is not YAML serializable")
+    return items
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -229,11 +253,16 @@ def big_int(text: str) -> int:
     head = len(digits) % step
     chunks = [digits[:head]] if head else []
     chunks += [digits[i : i + step] for i in range(head, len(digits), step)]
-    result = 0
+    # Join neighbours in rounds, so that the big multiplications are between numbers of about the
+    # same size (subquadratic); adding one piece at a time to a growing number is quadratic.
+    values = [int(chunk) for chunk in chunks] or [0]
     base = 10**step
-    for chunk in chunks:
-        result = result * base + int(chunk)
-    return sign * result
+    while len(values) > 1:
+        if len(values) & 1:
+            values.insert(0, 0)
+        values = [hi * base + lo for hi, lo in zip(values[::2], values[1::2], strict=True)]
+        base *= base
+    return sign * values[0]
 
 
 def int_text(value: int) -> str:

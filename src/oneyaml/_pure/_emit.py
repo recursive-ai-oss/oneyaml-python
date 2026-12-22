@@ -23,7 +23,9 @@ from itertools import chain
 from typing import Any
 
 from .._errors import LimitError
-from .._types import FrozenMapping, Tagged, int_text
+from .._styles import Wrapper
+from .._types import FrozenMapping, Tagged, frozen_entries, int_text, tagged_parts
+from . import _write as W
 
 __all__ = ["MAX_DEPTH", "PATH_OPS", "dump"]
 
@@ -61,15 +63,14 @@ _TAG_SAFE = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-#;/?:@&=+$_.~*'()"
 )
 _YAML_TAG = "tag:yaml.org,2002:"
+# The escapes a reader keeps as written ("%" itself and bytes above ASCII): a tag that holds
+# one is written with it, so that it reads back the same.
+_KEPT_ESCAPE = re.compile(r"%(?:25|[89A-Fa-f][0-9A-Fa-f])").match
+_HAS_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:").match
 # From this depth the containers on the current path are tracked, to refuse a value that
 # contains itself. Shallower values, which are nearly all of them, pay nothing.
 _TRACK_FROM = 64
 _END = object()
-# Reads of the stored slots of a Tagged and a FrozenMapping: not affected by what a subclass
-# does with attribute lookup.
-_TAG_GET = Tagged.tag.__get__
-_VALUE_GET = Tagged.value.__get__
-_ITEMS_GET = FrozenMapping._items.__get__
 _LONE_SURROGATE = "a string holds a lone surrogate, which YAML cannot represent"
 # Operations on the on-path set, counted so a test can check the work is linear.
 PATH_OPS = 0
@@ -186,8 +187,9 @@ def _tag(tag: Any) -> str:
     # form (global tags such as ``tag:example.com,2000:x``) keeps it.
     verbatim = not shorthand and not local
     out = []
-    for ch in body:
-        if ch in _TAG_SAFE or (verbatim and ch == ","):
+    for i, ch in enumerate(body):
+        safe = ch in _TAG_SAFE or (verbatim and ch == ",")
+        if safe or (ch == "%" and _KEPT_ESCAPE(body, i)):
             out.append(ch)
         elif ord(ch) < 0x80 and ch.isprintable():
             out.append(f"%{ord(ch):02X}")
@@ -200,6 +202,8 @@ def _tag(tag: Any) -> str:
         return "!" + body
     if tag == "!":
         return "!"
+    if not _HAS_SCHEME(tag):
+        raise ValueError("a tag is a local tag (!name) or a URI with a scheme")
     return "!<" + body + ">"
 
 
@@ -223,8 +227,8 @@ _BYTES_LIKE = (bytes, bytearray, memoryview)
 def _tagged(v: Any, flow: bool, cpad: str | None) -> Any:
     """A value whose real type is a Tagged. Its content is read as a plain node: tags do not
     nest, and nothing here recurses."""
-    tag = _tag(_TAG_GET(v))
-    inner = _VALUE_GET(v)
+    tag, inner = tagged_parts(v)
+    tag = _tag(tag)
     t = type(inner)
     if issubclass(t, Tagged) or issubclass(t, _BYTES_LIKE):
         raise ValueError("a node cannot carry two tags")
@@ -275,7 +279,7 @@ def _plain(v: Any, flow: bool, cpad: str | None) -> Any:
     if t is bytes:
         return _binary(v, cpad)
     if t is FrozenMapping:
-        return (_MAP, _ITEMS_GET(v), None)
+        return (_MAP, frozen_entries(v), None)
     # Subclasses are read as their base type's data, never through overridden methods, as in
     # the native backend.
     if issubclass(t, str):
@@ -289,11 +293,46 @@ def _plain(v: Any, flow: bool, cpad: str | None) -> Any:
     if issubclass(t, (list, tuple)):
         return (_SEQ, v, None)
     if issubclass(t, FrozenMapping):
-        return (_MAP, _ITEMS_GET(v), None)
+        return (_MAP, frozen_entries(v), None)
     if issubclass(t, _BYTES_LIKE):
         # Through the buffer protocol: the raw bytes, whatever the object's own methods say.
         return _binary(memoryview(v).tobytes(), cpad)
+    if issubclass(t, Wrapper):
+        return _wrapped(v, flow, cpad)
     raise _unsupported(v)
+
+
+def _wrapped(v: Any, flow: bool, cpad: str | None) -> Any:
+    """A value inside a style wrapper, written that way where the place allows it."""
+    hint = v.hint
+    try:
+        inner = v.value
+    except AttributeError:  # made without running its constructor
+        raise _unsupported(v) from None
+    if hint not in "fb" and not issubclass(type(inner), str):
+        raise _unsupported(v)
+    if hint == "f":
+        if flow:
+            return _node(inner, True, cpad)
+        out: list = []
+        _flow(inner, out)
+        return "".join(out)[:-1]
+    if hint == "b":
+        return _node(inner, flow, cpad)
+    s = _base_str(inner)
+    if not s.isascii() and _SURROGATE(s):
+        raise ValueError(_LONE_SURROGATE)
+    if hint == ":":
+        return s if W.plain_ok(s, flow) else _string(s, flow, cpad)
+    if hint == "'" and W.single_ok(s):
+        return W.single_quoted(s)
+    if cpad is not None and not flow:
+        for style in W.block_styles(hint):
+            # No parent column: a string that needs an indentation indicator is quoted.
+            res = W.block_scalar(s, style, len(cpad), "\n", None, -100, False)
+            if res is not None:
+                return res[0] + "\n" * max(res[1] - 1, 0)
+    return _double(s)
 
 
 def _push(frames: list, path: set, frame: list) -> None:

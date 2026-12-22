@@ -14,9 +14,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module"] }
-# The parsing engine.
-oneyaml = { git = "https://github.com/recursive-ai-oss/oneyaml-rust", rev = "e24c4f8ea1cd7987f04629599148086b1d3fc105" } # pinned engine revision
-oneyaml-syntax = { git = "https://github.com/recursive-ai-oss/oneyaml-rust", rev = "e24c4f8ea1cd7987f04629599148086b1d3fc105" } # event stream, same revision
+# The parsing engine and its event stream, pinned to one revision until the release that holds
+# the styled edits is published.
+oneyaml = { git = "https://github.com/recursive-ai-oss/oneyaml-rust", rev = "ba4fb042510520af89048a125ee01d9714e46e60" }
+oneyaml-syntax = { git = "https://github.com/recursive-ai-oss/oneyaml-rust", rev = "ba4fb042510520af89048a125ee01d9714e46e60" }
 
 [profile.dev]
 # Fast to build and fast enough to test: our crate lightly optimised,

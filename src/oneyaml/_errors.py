@@ -47,6 +47,9 @@ class YAMLError(ValueError):
             empty).
     """
 
+    # Set by make_error: the fault was met while building a value from a tag.
+    _construct: bool
+
     def __init__(
         self,
         message: str = "",
@@ -132,6 +135,7 @@ def make_error(
         # A value that does not fit its tag, met while building values: a syntax error to the
         # caller. The compat modules read the mark to call it a construction error.
         category = "syntax"
+    cls: type[YAMLError]
     if category == "limit":
         cls = LimitError
     elif category in _PARSE:

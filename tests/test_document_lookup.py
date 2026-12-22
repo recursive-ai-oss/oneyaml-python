@@ -188,3 +188,21 @@ def test_setting_a_word_next_to_a_tagged_key_agrees(backends):
         h.set(0, ["yes"], "changed")
         results.append(h.value(0, []))
     assert results[0] == results[1]
+
+
+@pytest.mark.parametrize(
+    "text,key",
+    [
+        ("k: &a [1]\n*a : y\n", (1,)),
+        ("k: &a {p: 1}\n*a : y\n", oneyaml.FrozenMapping({"p": 1})),
+        ("k: &a [[1], {p: q}]\n? *a\n: y\n", ((1,), oneyaml.FrozenMapping({"p": "q"}))),
+    ],
+)
+def test_an_alias_key_to_a_collection_is_found(api, text, key):
+    doc = oneyaml.parse(text)
+    assert key in doc and doc[key] == "y"
+    assert list(doc) == ["k", key]
+    doc[key] = "z"
+    assert doc[key] == "z" and str(doc) == text.replace(": y", ": z")
+    del doc[key]
+    assert list(doc) == ["k"]

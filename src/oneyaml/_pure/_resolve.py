@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from .._types import Tagged, big_int
+from .._yaml11 import est_digits
 
 NAN = float("nan")  # one object, so a dict finds a repeated ``.nan`` key
 INF = float("inf")
@@ -73,9 +74,13 @@ def number(v: str, cap: int | None, wide: dict[int, float]) -> Any:
         return big_int(s)
     if g == 2 or g == 3:
         s = m[g]
-        if cap is not None and len(s) > cap:
-            raise _too_long(len(s), cap)
-        return int(s, 8 if g == 2 else 16)
+        base = 8 if g == 2 else 16
+        if cap is not None:
+            # The limit is on the decimal digits of the value, whatever base it is written in.
+            n = est_digits(base, len(s.lstrip("0")))
+            if n > cap:
+                raise _too_long(n, cap)
+        return int(s, base)
     if g == 4:
         x = float(m[4])
         if x == 0.0 or x in (INF, NINF):

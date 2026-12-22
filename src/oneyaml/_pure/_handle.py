@@ -12,23 +12,27 @@ text of the keys, and two keys with one text are ambiguous.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections.abc import Callable
 from typing import Any
 
 from .._errors import PatchError, YAMLError, make_error
 from .._limits import _NONE
 from .._types import FrozenMapping, Tagged
+from . import _comments as C
 from . import _construct, _prepare
 from . import _edit as E
 from . import _patch as P
 from . import _tree as T
 from . import _write as W
-from ._prepare import Prepared
+from ._parser import parse_events
+from ._prepare import Prepared, restyle
 from ._tree import K_ALIAS, K_MAP, K_SCALAR, K_SEQ, KIND_NAMES, Doc, Parsed
 
 _STYLE = {":": "plain", "'": "single-quoted", '"': "double-quoted", "|": "literal", ">": "folded"}
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 _TRAILING = re.compile(r"[ \t]*(#[^\r\n]*)").match
-_TOKEN_TYPES = (str, int, float, bool, tuple, FrozenMapping, type(None))
+_TOKEN_TYPES = (str, int, float, bool, tuple, FrozenMapping, Tagged, type(None))
 
 
 def _tokens(path: Any) -> list:
@@ -52,11 +56,13 @@ def _fail(exc: PatchError) -> Exception:
 class Handle:
     """A lossless stream. Documents are addressed by index, nodes by a list of tokens."""
 
-    __slots__ = ("_p", "_version")
+    __slots__ = ("_lines", "_p", "_version")
 
     def __init__(self, parsed: Parsed) -> None:
         self._p = parsed
         self._version = 0
+        # The stream's text and where its lines start, kept while the documents' text is.
+        self._lines: tuple[list[str], str, list[int]] | None = None
 
     # ---- identity -----------------------------------------------------------------------
 
@@ -208,9 +214,9 @@ class Handle:
         the edit could move or replace a collection (the version moved)."""
         toks = _tokens(path)
         doc = self._doc(d)
-        value = self.prepare(value).value
+        prepared = self.prepare(value)
 
-        def work() -> bool:
+        def work(value: Any) -> bool:
             coll = W.is_collection(value.value if isinstance(value, Tagged) else value)
             if not toks:
                 loc = E.Loc()
@@ -244,15 +250,32 @@ class Handle:
 
         if not doc.kind:
             raise KeyError("the document is empty")
-        if self._edit(doc, work):
+        if self._write(doc, prepared, work):
             self._version += 1
             return True
         return False
 
+    def _write(self, doc: Doc, prepared: Prepared, work: Callable[[Any], Any]) -> Any:
+        """Run the edit ``work(value)``. With style hints the result is read again, and hints
+        that would change what reads back are weakened: block scalars to double quotes, then
+        no hints at all."""
+        value = prepared.value
+        if not prepared.hinted:
+            return self._edit(doc, lambda: work(value))
+        for weaker in (None, False, True):
+            tried = value if weaker is None else restyle(value, weaker)
+            snap = P.Snapshot(doc)
+            done = self._edit(doc, lambda tried=tried: work(tried))
+            fresh = _reread(doc.text)
+            if fresh is not None and C.same_data(doc, fresh):
+                return done
+            snap.restore()
+        raise make_error("the edit would not read back", "other")
+
     def insert(self, d: int, path: Any, index: int, value: Any) -> None:
         """Insert ``value`` before item ``index`` of the sequence at ``path``; an index past
         the end appends."""
-        value = self.prepare(value).value
+        prepared = self.prepare(value)
         doc, loc = self._find(d, path, False)
         r = loc.row
         if doc.kind[r] == K_ALIAS:
@@ -264,12 +287,117 @@ class Handle:
         n = T.count_items(doc, r)
         shifts = index < n
 
-        def work() -> bool:
+        def work(value: Any) -> bool:
             E.insert_item(doc, loc, min(index, n), value)
             return shifts
 
-        if self._edit(doc, work):
+        if self._write(doc, prepared, work):
             self._version += 1
+
+    def insert_entry(self, d: int, path: Any, index: int, key: Any, value: Any) -> None:
+        """Add ``key: value`` before entry ``index`` of the mapping at ``path``; an index past
+        the end appends. A key the mapping already has is refused."""
+        prepared = self.prepare(value)
+        key = _tokens([key])[0]
+        if type(key) is str and not key.isascii() and _SURROGATE(key):
+            raise make_error("the string holds a lone surrogate, which is not text", "encoding")
+        doc, loc = self._find(d, path, False)
+        r = loc.row
+        if doc.kind[r] == K_ALIAS:
+            raise make_error(
+                "the path goes through an alias; edit the anchored node instead", "refused-alias"
+            )
+        if doc.kind[r] != K_MAP:
+            raise TypeError("only a mapping takes a key at a position")
+        if T.find_entry(doc, r, key)[0] != -1:
+            raise YAMLError(f"the mapping already has the key {key!r}", category="duplicate-key")
+
+        def work(value: Any) -> None:
+            E.insert_entry(doc, loc, index, key, value)
+
+        self._write(doc, prepared, work)
+
+    # ---- comments -----------------------------------------------------------------------
+
+    def set_comment(self, d: int, path: Any, changes: dict) -> None:
+        """Change the comments of the entry at ``path``. ``changes["above"]`` is a list of
+        comment texts (empty: none), ``changes["eol"]`` a text or None; neither holds the ``#``.
+        A key that is absent is left as it is. All or nothing."""
+        toks = _tokens(path)
+        if not toks:
+            raise TypeError("the root of a document has no entry to comment")
+        doc, loc = self._find(d, toks, False)
+        snap = P.Snapshot(doc)
+        try:
+            if "above" in changes:
+                lines = [_raw_comment(t) for t in changes["above"]]
+                start = C.entry_start(doc, loc)
+                old = [at for at, _ in _leading_lines(doc, start)]
+                loc = self._recomment(d, toks, doc, C.above_edit(doc, start, old, lines))
+                if _leading(doc, C.entry_start(doc, loc)) != ("\n".join(lines) or None):
+                    raise E.refuse("other", "the comment would belong to another node")
+            if "eol" in changes:
+                raw = None if changes["eol"] is None else _raw_comment(changes["eol"])
+                old = sorted(at for at in _trailing_at(doc, loc) if at >= 0)
+                text = C.eol_edit(doc, loc, C.entry_start(doc, loc), old, raw)
+                loc = self._recomment(d, toks, doc, text)
+                if _trailing(doc, loc) != raw:
+                    raise E.refuse("other", "the comment would belong to another node")
+        except PatchError as exc:
+            snap.restore()
+            raise _fail(exc) from None
+        except BaseException:
+            snap.restore()
+            raise
+
+    def _recomment(self, d: int, toks: list, doc: Doc, text: str) -> E.Loc:
+        fresh = _reread(text)
+        if fresh is None or not C.same_data(doc, fresh):
+            raise E.refuse("other", "the comment would change what the document reads")
+        C.adopt(doc, fresh)
+        return self._find(d, toks, False)[1]
+
+    def leading_comment(self, d: int, path: Any) -> str | None:
+        """The comment lines above the entry at ``path``, as written."""
+        doc, loc = self._find(d, path, False)
+        return _leading(doc, C.entry_start(doc, loc))
+
+    def marks(self, d: int, path: Any) -> tuple[int, int, list]:
+        """``(line, column, entries)`` of the collection at ``path``, 1-based; each entry is
+        ``(key line, key column, line, column)``, the key's pair None in a sequence."""
+        doc, loc = self._find(d, path)
+        r = T.follow(doc, loc.row)
+        if doc.kind[r] == K_MAP:
+            pairs = E.members(doc, r)
+        elif doc.kind[r] == K_SEQ:
+            pairs = [(-1, c) for c in E.items(doc, r)]
+        else:
+            raise TypeError("a scalar has no entries")
+        place = self._placer(d)
+
+        def at(i: int) -> tuple[int, int]:
+            return place(doc.ps[T.follow(doc, i)])  # an alias is where what it stands for is
+
+        out = [((None, None) if k < 0 else at(k)) + at(v) for k, v in pairs]
+        return (*at(r), out)
+
+    def _placer(self, d: int) -> Callable[[int], tuple[int, int]]:
+        texts = [x.text for x in self._p.docs]
+        cached = self._lines
+        if cached is None or len(cached[0]) != len(texts) or any(map(_differ, cached[0], texts)):
+            whole = "".join(texts)
+            starts = [0, *(m.end() for m in _BREAK.finditer(whole))]
+            cached = self._lines = (texts, whole, starts)
+        _, whole, starts = cached
+        base = sum(map(len, texts[:d]))
+
+        def place(pos: int) -> tuple[int, int]:
+            pos += base
+            line = bisect_right(starts, pos)
+            a = starts[line - 1]
+            return line, T.linecol(whole[a:pos], pos - a)[1]
+
+        return place
 
     def remove(self, d: int, path: Any) -> None:
         toks = _tokens(path)
@@ -353,10 +481,8 @@ class Handle:
                 raise E.refuse(
                     "patch-invalid", f"the patch is not valid JSON: {exc.message}"
                 ) from None
-        elif isinstance(ops, Prepared):
-            ops = ops.value
         else:
-            ops = self.prepare(ops).value
+            ops = _unhinted(self.prepare(ops))
         if not isinstance(ops, list):
             raise E.refuse("patch-invalid", "a patch is an array of operations")
         return ops
@@ -370,7 +496,7 @@ class Handle:
 
     def merge_patch(self, d: int, patch: Any) -> None:
         """Apply an RFC 7396 merge patch (a JSON-shaped value), all or nothing."""
-        patch = patch.value if isinstance(patch, Prepared) else self.prepare(patch).value
+        patch = _unhinted(self.prepare(patch))
         doc = self._patch_doc(d)
         P.apply_merge(doc, patch, self._p.limits)
         self._version += 1
@@ -442,6 +568,12 @@ def _headed_key(doc: Doc) -> bool:
 
 def _trailing(doc: Doc, loc: E.Loc) -> str | None:
     """The comments that follow the node, or its entry's parts, on their lines, in text order."""
+    found = _trailing_at(doc, loc)
+    return "\n".join(found[at] for at in sorted(found)) if found else None
+
+
+def _trailing_at(doc: Doc, loc: E.Loc) -> dict[int, str]:
+    """Those comments by their offset (negative for the one above a key, under its ``?``)."""
     r = loc.row
     k = doc.kind[r]
     text = doc.text
@@ -485,7 +617,7 @@ def _trailing(doc: Doc, loc: E.Loc) -> str | None:
     elif k in (K_MAP, K_SEQ) and doc.sty[r] in "fp":
         take(_TRAILING(text, doc.st[r] + 1))
         take(after(text, doc.en[r]))
-    return "\n".join(found[at] for at in sorted(found)) if found else None
+    return found
 
 
 def _value_leading(doc: Doc, loc: E.Loc, block: bool) -> str | None:
@@ -605,13 +737,18 @@ def _closing_column(doc: Doc, start: int) -> int:
 
 
 def _leading(doc: Doc, start: int) -> str | None:
+    lines = _leading_lines(doc, start)
+    return "\n".join(line for _, line in lines) if lines else None
+
+
+def _leading_lines(doc: Doc, start: int) -> list[tuple[int, str]]:
     """The comment lines directly above the node that starts at ``start``, blank lines between
     comments allowed. A comment indented deeper than the node, below a deeper block that ends
     here, closes that block instead. Where the node is the first thing in the document, a blank
     line ends the comments (what is above it is the document header)."""
     text = doc.text
     if not E.only_blanks_before(text, start):
-        return None
+        return []
     column = E.col(text, start)
     # Lines inside a block scalar are its content, whatever they look like.
     inside = max(
@@ -622,7 +759,8 @@ def _leading(doc: Doc, start: int) -> str | None:
         ),
         default=-1,
     )
-    found: list[tuple[str, int, bool]] = []  # comment, its indent, a blank line below it
+    # comment, its indent, a blank line below it, where its line starts
+    found: list[tuple[str, int, bool, int]] = []
     a = E.line_start(text, start)
     gap = False
     top = False
@@ -638,23 +776,23 @@ def _leading(doc: Doc, start: int) -> str | None:
         if not line:
             gap = True
         elif line.startswith("#"):
-            found.append((line, len(raw) - len(raw.lstrip(" \t")), gap))
+            found.append((line, len(raw) - len(raw.lstrip(" \t")), gap, pls))
         else:
             top = line == "---" or line.startswith(("--- ", "---\t", "%"))
             break
         a = pls
     closing = None
     lines = []
-    for line, indent, gap_below in found:
+    for line, indent, gap_below, at in found:
         if indent > column and not top:
             if closing is None:
                 closing = _closing_column(doc, start)
             if closing > column:
                 break
-        lines.append((line, gap_below))
+        lines.append((at, line, gap_below))
     if top:
-        lines = [x for x in lines if not x[1]]
-    return "\n".join(x[0] for x in reversed(lines)) if lines else None
+        lines = [x for x in lines if not x[2]]
+    return [(at, line) for at, line, _ in reversed(lines)]
 
 
 def _header(doc: Doc, r: int) -> str | None:
@@ -702,6 +840,31 @@ def _header(doc: Doc, r: int) -> str | None:
     if empty or headed:
         out += pending
     return "\n".join(out) if out else None
+
+
+_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def _differ(a: str, b: str) -> bool:
+    return a is not b
+
+
+def _raw_comment(text: str) -> str:
+    return "# " + text if text else "#"
+
+
+def _unhinted(prepared: Prepared) -> Any:
+    """A patch writes values its own way: style hints are dropped."""
+    return restyle(prepared.value, True) if prepared.hinted else prepared.value
+
+
+def _reread(text: str) -> Doc | None:
+    """One document's text read again, None when it is not one well-formed document."""
+    try:
+        docs, _tail = T.build(text, parse_events(text, 1 << 62))
+    except YAMLError:
+        return None
+    return docs[0] if len(docs) == 1 and docs[0].text == text else None
 
 
 def parse(data: Any, limits: Any) -> Handle:

@@ -35,6 +35,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
+from itertools import islice
 
 from .._errors import YAMLError, make_error
 
@@ -404,6 +405,10 @@ def _unpercent(text: str) -> str:
     return _PCT_ASCII.sub(lambda m: chr(int(m.group(1), 16)), text)
 
 
+# A global tag is a URI, so it starts with a scheme (YAML 1.2.2 section 6.9.1).
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:").match
+
+
 def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> tuple[int, str]:
     """Scan the tag at ``j``; returns the end and the resolved tag."""
     if s.startswith("!<", j):
@@ -423,6 +428,8 @@ def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> 
             while p < len(uri) and uri[p] in _HEX and p < bad.start() + 3:
                 p += 1
             raise _fail(s, a + p, "a percent escape needs two hexadecimal digits")
+        if first != "!" and not _SCHEME(uri):
+            raise _fail(s, e, "a verbatim tag is a URI or a local tag")
         return e + 1, _unpercent(uri)
     m = _TAG(s, j)
     assert m is not None
@@ -460,6 +467,10 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
         return _parse_masked(s, max_depth)
     stop = bad.start() if bad else -1
     if "\ufeff" in s:
+        if ('"' in s or "'" in s) and _MID_LINE_BOMS.search(s):
+            events = _parse_quoted_boms(s, max_depth)
+            if events is not None:
+                return events
         stop = _first_stray_bom(s, stop)
     text = s
     if stop >= 0:
@@ -518,6 +529,42 @@ def _parse_masked(s: str, max_depth: int) -> list[tuple]:
         k = bisect_right(starts, p) - 1
         if k < 0 or p >= spans[k][1]:
             raise _fail(s, p, "character not allowed in a YAML stream")
+    if err is not None:
+        err.raw_events = [_unmask(e, back) for e in events]  # type: ignore[attr-defined]
+        raise err
+    return [_unmask(e, back) for e in events]
+
+
+# Marks inside a line: not the start of a document, so only a quoted scalar may hold them.
+_MID_LINE_BOMS = re.compile("(?<=[^\r\n\ufeff])\ufeff+")
+
+
+def _parse_quoted_boms(s: str, max_depth: int) -> list[tuple] | None:
+    """Parse a stream with byte order marks inside lines, which a quoted scalar may hold.
+
+    They are swapped for a stand-in, as above. None when one of them is not in a quoted scalar:
+    the caller then reads the text as it is and reports the mark."""
+    code = 0xF0000
+    while chr(code) in s:
+        code += 1
+    masked = _MID_LINE_BOMS.sub(lambda m: chr(code) * len(m.group()), s)
+    try:
+        events = parse_events(masked, max_depth)
+        err = None
+    except YAMLError as exc:
+        err = exc
+        events = exc.__dict__.pop("raw_events", [])
+    spans = sorted((e[2], e[3]) for e in events if e[0] == SCALAR and e[6] in "'\"")
+    starts = [a for a, _ in spans]
+    limit = getattr(err, "offset", len(s)) if err is not None else len(s)
+    for m in _MID_LINE_BOMS.finditer(s):
+        p = m.start()
+        if p >= limit:
+            break
+        k = bisect_right(starts, p) - 1
+        if k < 0 or p >= spans[k][1]:
+            return None
+    back = {code: "\ufeff"}
     if err is not None:
         err.raw_events = [_unmask(e, back) for e in events]  # type: ignore[attr-defined]
         raise err
@@ -583,6 +630,21 @@ def _in_prefix(s: str, start: int, known: int, starts: list[int]) -> bool:
         p = q
         i -= 1
     return True
+
+
+def _too_deep_as_a_key(ev: list[tuple], start: int, depth: int, max_depth: int) -> bool:
+    """Whether the collection at ``ev[start]``, found to be a key only after it was read, goes
+    past the depth limit now that a mapping ``depth`` levels deep holds it. Keys are at most
+    1024 characters long, so the walk is short."""
+    for e in islice(ev, start, None):
+        k = e[0]
+        if k in (SEQ_START, MAP_START):
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif k in (SEQ_END, MAP_END):
+            depth -= 1
+    return False
 
 
 def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  # noqa: C901
@@ -760,7 +822,10 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                         kinds.append(2)
                         sts.append(2)
                         items.append(None)
-                        if base_depth + len(kinds) > max_depth:
+                        depth = base_depth + len(kinds)
+                        if depth > max_depth or (
+                            st == 1 and _too_deep_as_a_key(ev, idx + 1, depth, max_depth)
+                        ):
                             raise fail(j, "nesting is too deep", "limit")
                     else:
                         if st == 0 or st == 4:
@@ -1209,6 +1274,8 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                             raise fail(k, "an implicit key must be on one line")
                         if not cnl and not inline_ok:
                             raise fail(k + 1, "a block mapping cannot start here")
+                        if ctab or sep_tab:
+                            raise fail(k, "a tab cannot indent a block collection")
                         if k - j > 1024:
                             raise fail(k + 1, "an implicit key is longer than 1024 characters")
                         if two:
@@ -1229,6 +1296,8 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                             kinds.append(1)
                             inds.append(kcol)
                             sts.append(0)
+                            if _too_deep_as_a_key(ev, ev_idx + 1, len(kinds), max_depth):
+                                raise fail(j, "nesting is too deep", "limit")
                         mk = False
                         last_end = e
                         i = k + 1

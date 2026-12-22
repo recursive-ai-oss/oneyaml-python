@@ -50,14 +50,47 @@ ports: [80, 443, 8080]
 replicas: 2
 ```
 
+Inserting at a position, the scalar string classes, comments and `lc` work on a loaded tree as
+they do in ruamel.yaml:
+
+```python
+import sys
+
+from oneyaml.compat.ruamel import YAML
+from oneyaml.compat.ruamel.scalarstring import LiteralScalarString
+
+yaml = YAML()
+data = yaml.load("name: api\nports: [80]\n")
+print(data.lc.key("ports"))  # line and column, from 0
+data.insert(1, "replicas", 2, comment="per zone")
+data["script"] = LiteralScalarString("make build\nmake test\n")
+data.yaml_set_comment_before_after_key("ports", before="open ports")
+data.yaml_add_eol_comment("the service", "name")
+data.yaml_set_start_comment("settings")
+yaml.dump(data, sys.stdout)
+```
+
+```text
+(1, 0)
+# settings
+name: api # the service
+replicas: 2 # per zone
+# open ports
+ports: [80]
+script: |
+  make build
+  make test
+```
+
 ## How a dump decides what to write
 
 In round-trip mode, the module is backed by oneyaml's lossless document:
 
 - **Data loaded from a stream** (what `load` returned, or all of what `load_all` returned, in
-  order) is written by editing the text it was read from. A changed value is set, a new key goes
-  after the last key of its mapping, a removed key or item is deleted, and a new item is
-  inserted. New pieces copy the layout of the pieces around them; the `indent()` settings apply
+  order) is written by editing the text it was read from. A changed value is set, a new key is
+  inserted where it is in its mapping, a removed key or item is deleted, a new item is
+  inserted, and comments set on the tree are written. When keys are reordered, those that move
+  are written again in their new place, without their comments. New pieces copy the layout of the pieces around them; the `indent()` settings apply
   only where the document has no example to copy. Everything else is written as it was read, and
   a tree nobody changed is written byte for byte. A tree can be dumped any number of times.
 - **Anything else** (data built in the program, part of a loaded tree, a loaded tree whose root
@@ -74,9 +107,9 @@ From ruamel.yaml 0.19.1; the module's differential tests compare it with that re
 - A round-trip load returns plain `str`, `int` and `float`, not `ScalarInt`, `ScalarFloat`,
   `TimeStamp` or `LiteralScalarString`: the document already remembers how each value was
   written. `preserve_quotes` is accepted, and is always on in effect.
-- Style types such as `LiteralScalarString` choose the style only in data written from scratch;
-  a value set in a loaded document takes the style of the value it replaces, or of its
-  neighbours.
+- A value set in a loaded document takes the style of the value it replaces, or of its
+  neighbours, unless a style type such as `LiteralScalarString`, or `fa.set_flow_style()` on a
+  new collection, asks for another. A loaded string is a plain `str`, so it asks for none.
 - `<<` merge keys are applied with `typ="safe"`, and left as an ordinary key in round-trip mode,
   where the merged keys are not visible through the mapping.
 - `!!set`, `!!omap` and `!!pairs` become a `set`, a `dict` and a list of pairs with `typ="safe"`;
@@ -96,9 +129,16 @@ From ruamel.yaml 0.19.1; the module's differential tests compare it with that re
 - An edit the document cannot make, such as removing an anchor that an alias still uses, raises a
   `oneyaml.YAMLError` with a `category` and writes nothing, where ruamel.yaml would write the
   document with the alias expanded or reshaped.
-- Comments cannot be added to a loaded tree (`NotImplementedError` at dump); the document's own
-  comments are always kept. `.lc` (line and column) is not provided; `oneyaml.parse` and
-  `Document.locate` give positions (below).
+- A comment set on a loaded tree is added to what the document holds: a comment before a key goes
+  under the lines already above it, and only the document's start comment replaces the comment
+  above its first entry (a header set apart by a blank line stays). It takes the column of its
+  entry, not the `indent` or `column` asked for, one space before an end-of-line `#`, and blank
+  lines in it are not written. Above the first key of a mapping that starts on its item's `- `
+  line, it goes above the item.
+- A comment that has no place raises a `oneyaml.YAMLError` and writes nothing: at the end of an
+  item inside a one-line flow collection, after an item that opens a mapping (`- a: 1`), on a
+  block scalar's header line, or `after=` the last entry.
+- `lc` gives positions in the document as it was read, also after edits to the tree.
 
 ### Safety and limits
 
@@ -148,7 +188,10 @@ and RFC 7396 patches, and reads values as plain Python data:
 | `yaml.max_depth = n` | `limits=oneyaml.Limits(depth=n)` |
 | `CommentedMap`, `CommentedSeq` | `oneyaml.MappingView`, `oneyaml.SequenceView` (live views of the document) |
 | `data.lc.line`, `data.lc.key(k)` (0-based) | `doc.locate(path)` → `Location(line, column, end_line, end_column, comment)` (1-based), scalars included |
-| `data.ca` (comment attributes) | `view.comment`, `doc.locate(path).comment` (read-only) |
+| `data.ca` (comment attributes) | `view.comment`, `doc.locate(path).comment` |
+| `data.insert(pos, k, v)` | `doc.insert(pos, k, v)` |
+| `LiteralScalarString`, `DoubleQuotedScalarString`, ... | `oneyaml.Literal`, `oneyaml.DoubleQuoted`, ... |
+| `yaml_add_eol_comment`, `yaml_set_comment_before_after_key` | `view.set_comment(k, eol=..., above=...)` |
 
 ```python
 import oneyaml

@@ -17,9 +17,20 @@ import warnings
 import pytest
 
 import oneyaml
+from oneyaml._pure import events_text
 from oneyaml.compat.ruamel import YAML
 from pyyaml_corpus import scalars
-from ruamel_corpus import edit_outcome, edit_scripts, kit_cases, load_difference, same
+from ruamel_corpus import (
+    FEATURES,
+    edit_outcome,
+    edit_scripts,
+    feature_difference,
+    feature_edit,
+    kit_cases,
+    lc_difference,
+    load_difference,
+    same,
+)
 
 ruamel = pytest.importorskip("ruamel.yaml")
 
@@ -155,6 +166,61 @@ def test_kit_cases_edited_by_script_read_back_as_the_edited_data(api):
     assert seen == {k for k, v in gaps.items() if api.name in v}
     assert counts["ok"] > 2500
     print(f"[{api.name}] edits ok {counts['ok']}, refused {counts['refused']}, gaps {len(seen)}")  # noqa: T201
+
+
+def _feature_cases(api):
+    """The kit inputs both libraries load alike into a collection."""
+    for cid, path in kit_cases(KIT, reference_load=True):
+        text = _text(path)
+        # The large inputs are about size, not these features, and take both libraries minutes.
+        if text is None or len(text) > 20_000:
+            continue
+        try:
+            data = oneyaml.loads(text)
+            YAML().load(text)
+            if load_difference(ruamel.YAML, text, "rt") is not None:
+                continue
+            theirs = ruamel.YAML().load(text)
+        except Exception:  # noqa: BLE001 - loads are compared by the tests above
+            continue
+        if isinstance(data, (dict, list)) and data and isinstance(theirs, (dict, list)):
+            yield cid, text, data
+
+
+@needs_kit
+@pytest.mark.slow
+def test_kit_cases_with_inserts_styles_and_comments_differ_from_ruamel_only_as_listed(api):
+    listed = json.loads((HERE / "ruamel_differences.json").read_text())
+    found = {}
+    count = 0
+    for cid, text, _ in _feature_cases(api):
+        how = lc_difference(ruamel.YAML, text)
+        if how is not None:
+            found[f"lc:{cid}"] = how
+        # Setting a scalar that an alias points at changes what the alias reads too, which the
+        # loaded tree cannot show (plain values do the same): no case for the value edits.
+        aliased = any(e.startswith("=ALI") for e in events_text(text))
+        for name in FEATURES:
+            if aliased and name in ("literal", "quoted"):
+                continue
+            if feature_edit("oneyaml.compat.ruamel", YAML().load(text), name) is None:
+                continue
+            count += 1
+            how, ours = feature_difference(ruamel.YAML, text, name)
+            # Ours never changes data: it does the edit or says why it cannot.
+            assert ours == "ok" or ours.startswith("refuses"), (cid, name, ours, text)
+            if how is not None:
+                found[f"{name}:{cid}"] = how
+    assert count > 1000
+    expected = {
+        k: v[api.name]
+        for k, v in listed.items()
+        if k.split(":", 1)[0] in ("lc", *FEATURES) and api.name in v
+    }
+    out = os.environ.get("RUAMEL_PIN")
+    if out:  # write what was found, to read it through and pin it
+        pathlib.Path(out, f"{api.name}.json").write_text(json.dumps(found, indent=1))
+    assert found == expected
 
 
 def test_pinned_lists_are_explained():

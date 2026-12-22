@@ -61,6 +61,13 @@ pub enum Mode {
 pub struct Conv {
     pub cap: usize,
     pub mode: Mode,
+    /// A Core load with `merge_keys=`, `parse_float=` or `tags=` (see `options`).
+    pub options: bool,
+    /// In the Core schema, read a plain `<<` as a merge key.
+    pub merge: bool,
+    /// In the Core schema, hand a plain float on as its text (`Num` with base 0), for a
+    /// caller's `parse_float`.
+    pub float_text: bool,
 }
 
 pub enum Op<'s> {
@@ -160,7 +167,14 @@ fn plain<'s>(text: Cow<'s, str>, cap: usize, at: usize) -> Op<'s> {
             }
             Op::Num(text, 10, at)
         }
-        Plain::Radix(base, _) => Op::Num(after_prefix(text), base, at),
+        Plain::Radix(base, d) => {
+            // The limit is on the decimal digits of the value, whatever base it is written in.
+            let digits = scalar::est_digits(base, d.trim_start_matches('0').len());
+            if digits > cap {
+                return digit_fail(digits, cap, at);
+            }
+            Op::Num(after_prefix(text), base, at)
+        }
     }
 }
 
@@ -334,6 +348,52 @@ pub fn scalar_parts<'s>(
     }
 }
 
+/// What the load options make of a scalar of the Core schema. `<<` and `parse_float` concern
+/// plain scalars without a tag. A float a double cannot hold (`1e400`) is marked (`Num` with
+/// base 1) wherever it is: as a mapping key it is refused, which the pure builder does.
+#[inline(never)]
+fn with_options<'s>(
+    ev: &Sourced<'s, Event<'s>>,
+    style: ScalarStyle,
+    op: Op<'s>,
+    conv: Conv,
+) -> Op<'s> {
+    let plain = style == ScalarStyle::Plain && ev.tag_source().is_none();
+    let change = |op: Op<'s>| match op {
+        Op::Str(text, at) if plain && conv.merge && text == "<<" => Op::Merge(at, false),
+        Op::Float(f, at) => match ev.value() {
+            // `.inf` and `.nan` stay floats; a number too large for a double does not.
+            Some(text) if plain && conv.float_text && !is_special_float(&text) => {
+                Op::Num(text, 0, at)
+            }
+            Some(text) if is_out_of_range(f, &text) => Op::Num(text, 1, at),
+            _ => Op::Float(f, at),
+        },
+        op => op,
+    };
+    match op {
+        Op::Prop(mut p, at) => {
+            p.inner = change(p.inner);
+            Op::Prop(p, at)
+        }
+        op => change(op),
+    }
+}
+
+fn is_special_float(text: &str) -> bool {
+    let t = text.trim_start_matches(['+', '-']);
+    t.eq_ignore_ascii_case(".inf") || t.eq_ignore_ascii_case(".nan")
+}
+
+/// Whether `f` is what an overflow or an underflow left of the number written as `text`.
+fn is_out_of_range(f: f64, text: &str) -> bool {
+    if f.is_infinite() {
+        return !is_special_float(text);
+    }
+    let mantissa = text.split(['e', 'E']).next().unwrap_or("");
+    f == 0.0 && mantissa.bytes().any(|b| (b'1'..=b'9').contains(&b))
+}
+
 /// A scalar under the YAML 1.1 rules or as plain text.
 fn other_scalar<'s>(
     conv: Conv,
@@ -419,7 +479,12 @@ pub fn translate<'s>(ev: &Sourced<'s, Event<'s>>, conv: Conv) -> Option<Op<'s>> 
     Some(match ev.kind() {
         EventKind::Scalar { style, .. } => {
             if conv.mode == Mode::Core {
-                scalar_op::<true>(ev, *style, conv)
+                let op = scalar_op::<true>(ev, *style, conv);
+                if conv.options {
+                    with_options(ev, *style, op, conv)
+                } else {
+                    op
+                }
             } else {
                 scalar_op::<false>(ev, *style, conv)
             }

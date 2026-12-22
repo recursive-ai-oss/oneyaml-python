@@ -103,7 +103,7 @@ def test_names_exist():
     for name in cy.__all__:
         assert hasattr(cy, name), name
     assert getattr(cy, "CSafeLoader", cy.SafeLoader) is cy.CSafeLoader
-    assert isinstance(cy.__version__, str) and cy.__with_libyaml__ is True
+    assert isinstance(cy.__version__, str) and cy.__with_libyaml__ is (oneyaml.backend == "native")
     for cls in (cy.ScannerError, cy.ParserError, cy.ComposerError, cy.ConstructorError):
         assert issubclass(cls, cy.MarkedYAMLError)
     assert issubclass(cy.MarkedYAMLError, cy.YAMLError)

@@ -17,9 +17,17 @@ from collections.abc import Mapping
 from typing import Any
 
 from ... import Tagged, dumps
+from ..._styles import Block, DoubleQuoted, Flow, Folded, Literal, Plain, SingleQuoted
 from ..._types import FrozenMapping
 from .error import RepresenterError
-from .scalarstring import ScalarString
+from .scalarstring import (
+    DoubleQuotedScalarString,
+    FoldedScalarString,
+    LiteralScalarString,
+    PlainScalarString,
+    ScalarString,
+    SingleQuotedScalarString,
+)
 
 _END = object()
 _SCALAR_TYPES = (str, int, float, bool, type(None))
@@ -90,11 +98,12 @@ def _is_collection(v: Any) -> bool:
     return isinstance(v, (Mapping, list, tuple))
 
 
-def to_plain(value: Any) -> Any:
+def to_plain(value: Any, styled: bool = False) -> Any:
     """``value`` as something ``oneyaml.dumps`` takes: style types and dates become text,
-    Commented containers plain ones. A value that contains itself is a ``ValueError``."""
+    Commented containers plain ones. A value that contains itself is a ``ValueError``. With
+    ``styled``, what the style types and ``fa`` ask for is kept as oneyaml's style wrappers."""
     if not _is_collection(value):
-        return _leaf(value)
+        return _styled_leaf(value) if styled else _leaf(value)
     path: set[int] = set()
     stack: list[Any] = []
 
@@ -105,7 +114,10 @@ def to_plain(value: Any) -> Any:
         is_map = isinstance(src, Mapping)
         new: Any = {} if is_map else []
         stack.append((src, new, iter(src.items() if is_map else src), is_map))
-        return new
+        x = getattr(src, "_x", None) if styled else None
+        if x is None or x.flow is None:
+            return new
+        return Flow(new) if x.flow else Block(new)
 
     root = make(value)
     while stack:
@@ -118,16 +130,41 @@ def to_plain(value: Any) -> Any:
                 if _is_collection(v):
                     new[k] = make(v)
                     break
-                new[k] = _leaf(v)
+                new[k] = _styled_leaf(v) if styled else _leaf(v)
             elif _is_collection(item):
                 new.append(make(item))
                 break
             else:
-                new.append(_leaf(item))
+                new.append(_styled_leaf(item) if styled else _leaf(item))
         else:
             path.discard(id(src))
             stack.pop()
     return root
+
+
+_WRAPPERS = {
+    LiteralScalarString: Literal,
+    FoldedScalarString: Folded,
+    SingleQuotedScalarString: SingleQuoted,
+    DoubleQuotedScalarString: DoubleQuoted,
+    PlainScalarString: Plain,
+}
+
+
+def style_wrapper(v: Any) -> Any:
+    """The oneyaml wrapper class a scalar string class asks for, or None."""
+    if not isinstance(v, ScalarString):
+        return None
+    for base in type(v).__mro__:
+        wrapper = _WRAPPERS.get(base)
+        if wrapper is not None:
+            return wrapper
+    return None
+
+
+def _styled_leaf(v: Any) -> Any:
+    wrapper = style_wrapper(v)
+    return _leaf(v) if wrapper is None else wrapper(v)
 
 
 def to_plain_key(k: Any) -> Any:

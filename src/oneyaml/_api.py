@@ -14,6 +14,7 @@ from typing import IO, Any
 from ._convert import FROZENDICT, convert
 from ._errors import YAMLError
 from ._limits import Limits
+from ._styles import refused_wrapper
 
 __all__ = ["dump", "dump_all", "dumps", "dumps_all", "load", "load_all", "loads", "loads_all"]
 
@@ -22,7 +23,7 @@ _impl: Any = None
 
 # The class of documents and their views; the document module sets it when it is imported (it
 # imports this module, so this one cannot import it).
-_NODE: type | None = None
+_NODE: Any = None
 
 _DEFAULT_LIMITS = Limits()
 
@@ -58,8 +59,8 @@ def _load_with(
     parse_float: Any,
     tags: Any,
 ) -> Any:
-    """A load that uses one of the options. Both backends build the values the same way here:
-    the pure builder, from the pure parser's events or the native backend's own."""
+    """A load that uses one of the options. The native backend builds the values itself; the
+    pure builder, reading the pure parser's events or the native backend's own, does the rest."""
     if parse_float is not None and not callable(parse_float):
         raise TypeError(f"parse_float must be callable, not {type(parse_float).__name__}")
     if tags is not None:
@@ -71,7 +72,25 @@ def _load_with(
             if not callable(make):
                 raise TypeError(f"tags[{tag!r}] must be callable, not {type(make).__name__}")
         tags = dict(tags)
-    from ._pure._construct import load_with
+    from ._pure._construct import load, load_with
+
+    native = getattr(_impl, "load_options", None)
+    if native is not None:
+        # What a function of the caller's raises comes out of this call as it is.
+        got = native(data, limits, multi, bool(merge_keys), parse_float, tags or None)
+        if type(got) is tuple:
+            return got[0]
+        if got is not None:
+            # A fault this library found. The one a load reports is the first in reading order,
+            # which the pure reader knows. It stands if it finds one; nothing of the caller's
+            # runs in this check.
+            if isinstance(got, YAMLError):
+                load(data, limits, multi, "core-merge" if merge_keys else "core")
+            try:
+                raise got
+            finally:
+                del got
+        # A function's result would matter to how the document reads: build from the events.
 
     return load_with(
         data,
@@ -116,8 +135,9 @@ def loads(
             the :class:`Tagged`. Only the tags named are touched; nothing is constructed
             otherwise. Exceptions raised by the functions reach the caller as they are.
 
-    Reading with ``merge_keys``, ``parse_float`` or ``tags`` takes a slower path than a plain
-    ``loads``.
+    Reading with ``merge_keys``, ``parse_float`` or ``tags`` costs more than a plain ``loads``
+    by the calls made. A document where the result of ``parse_float`` or of a ``tags`` function
+    lands in a mapping key, in a ``<<`` value or behind an alias is read a slower way.
 
     Raises:
         YAMLError: the text is not valid YAML or goes past a limit.
@@ -245,11 +265,18 @@ def _write_docs(
             if isinstance(o, node):
                 objs = [x.to_python() if isinstance(x, node) else x for x in objs]
                 break
-    if FROZENDICT is None:
-        return _impl.dump(objs, opts, multi)
     try:
         return _impl.dump(objs, opts, multi)
     except TypeError as exc:
+        if refused_wrapper(exc):
+            # Style hints are written by the pure writer, on either backend.
+            from ._pure import dump as hinted_dump
+
+            if FROZENDICT is not None:
+                objs = [convert(o, None, False, node) for o in objs]
+            return hinted_dump(objs, opts, multi)
+        if FROZENDICT is None:
+            raise
         # The writers know the library's own immutable mapping; the built-in one of newer
         # Pythons is copied to a dict only when one is found, so other values pay nothing.
         if "frozendict" not in str(exc):

@@ -22,8 +22,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "oneyaml"
-version = "1.1.0"
-source = "git+https://github.com/recursive-ai-oss/oneyaml-rust?rev=e24c4f8ea1cd7987f04629599148086b1d3fc105#e24c4f8ea1cd7987f04629599148086b1d3fc105"
+version = "1.3.0"
+source = "git+https://github.com/recursive-ai-oss/oneyaml-rust?rev=ba4fb042510520af89048a125ee01d9714e46e60#ba4fb042510520af89048a125ee01d9714e46e60"
 dependencies = [
  "oneyaml-core",
  "oneyaml-syntax",
@@ -32,8 +32,8 @@ dependencies = [
 
 [[package]]
 name = "oneyaml-core"
-version = "1.1.0"
-source = "git+https://github.com/recursive-ai-oss/oneyaml-rust?rev=e24c4f8ea1cd7987f04629599148086b1d3fc105#e24c4f8ea1cd7987f04629599148086b1d3fc105"
+version = "1.3.0"
+source = "git+https://github.com/recursive-ai-oss/oneyaml-rust?rev=ba4fb042510520af89048a125ee01d9714e46e60#ba4fb042510520af89048a125ee01d9714e46e60"
 
 [[package]]
 name = "oneyaml-native"
@@ -46,8 +46,8 @@ dependencies = [
 
 [[package]]
 name = "oneyaml-syntax"
-version = "0.1.2"
-source = "git+https://github.com/recursive-ai-oss/oneyaml-rust?rev=e24c4f8ea1cd7987f04629599148086b1d3fc105#e24c4f8ea1cd7987f04629599148086b1d3fc105"
+version = "0.2.1"
+source = "git+https://github.com/recursive-ai-oss/oneyaml-rust?rev=ba4fb042510520af89048a125ee01d9714e46e60#ba4fb042510520af89048a125ee01d9714e46e60"
 dependencies = [
  "oneyaml-core",
 ]

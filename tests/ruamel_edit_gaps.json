@@ -36,9 +36,6 @@
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
- "own/parse/block-scalar-of-only-blank-lines-is-empty|set-first-leaf": {
-  "pure": "the engine edit does not read back as the edited data (wrong)"
- },
  "own/parse/local-tag-beginning-with-a-bang-keeps-its-tag|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
@@ -84,9 +81,6 @@
  "yts/CUP7|set-last-leaf-int": {
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/DFF7|set-last-leaf-int": {
-  "pure": "the engine edit does not read back as the edited data (wrong)"
  },
  "yts/E76Z|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",

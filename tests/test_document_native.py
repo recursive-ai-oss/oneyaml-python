@@ -115,27 +115,21 @@ def test_a_hostile_value_cannot_break_the_handle(native):
     assert str(doc) == "a: 1\n"
 
 
-def test_a_call_made_while_the_document_is_being_read_is_refused_not_waited_for(
-    native, monkeypatch
-):
-    """Building a value runs Python code (here, a tagged value's constructor). If that code uses
-    the same document on the same thread, it gets an error; it must not wait for itself."""
+def test_a_call_made_while_the_document_is_being_read_is_served(native, monkeypatch):
+    """Building a value runs Python code (here, a tagged value's constructor). No lock is held
+    meanwhile, so that code may use the same document on the same thread."""
     doc = oneyaml.parse("a: !t x\nb: 1\n")
     seen = []
+    want = oneyaml.Tagged("!t", "x")
     real = oneyaml.Tagged.__init__
 
     def spy(self, tag, value):
-        try:
-            doc["b"]
-        except YAMLError as e:
-            seen.append(e)
+        seen.append(doc["b"])
         real(self, tag, value)
 
     monkeypatch.setattr(oneyaml.Tagged, "__init__", spy)
-    assert doc.to_python()["a"] == oneyaml.Tagged("!t", "x")
-    assert len(seen) == 1 and "already in use" in seen[0].message
-    monkeypatch.undo()
-    assert doc["b"] == 1
+    assert doc.to_python()["a"] == want
+    assert seen == [1]
 
 
 def test_insert_past_the_end_appends_in_one_call(native):

@@ -13,8 +13,9 @@ How a dump decides what to write (round-trip mode):
 
 * **Data loaded from a stream** (the object ``load`` returned, or ``load_all``'s, in the same
   order and number) is written by editing the stream it was read from. A value that differs is
-  set, a new key goes after the last key of its mapping, a removed key or item is deleted, a
-  new item is inserted. The document picks the layout of new pieces from the pieces around
+  set, a new key is inserted where it is in its mapping, a removed key or item is deleted, a
+  new item is inserted, and comments set with ``yaml_set_*`` and ``yaml_add_eol_comment`` are
+  written. The document picks the layout of new pieces from the pieces around
   them; the ``indent()`` settings only matter where the document gives no example. Everything
   else, comments and quoting and spacing included, is written as it was read. A tree nobody
   changed is written byte for byte. A tree can be dumped any number of times.
@@ -28,8 +29,8 @@ Where this differs from ruamel.yaml 0.19.1 (intended; the differential test pins
 * A round-trip load returns plain ``str``, ``int`` and ``float`` values: there are no
   ``ScalarInt``/``ScalarFloat``/``TimeStamp``/``LiteralScalarString`` wrappers, because the
   document already remembers how each value was written. ``preserve_quotes`` is accepted and
-  always on in effect. Style types given to new values choose the style only in data written from
-  scratch; a value set in a loaded document gets the style of its neighbours.
+  always on in effect. A value set in a loaded document gets the style of its neighbours,
+  unless a style type such as ``LiteralScalarString`` or ``fa.set_flow_style()`` asks for one.
 * ``<<`` merge keys are applied in ``typ="safe"`` and left as an ordinary key in round-trip
   mode, where the merged keys are not visible through the mapping. ``!!set``, ``!!omap`` and
   ``!!pairs`` become a set, a dict and a list of pairs in ``typ="safe"``; round-trip mode
@@ -41,8 +42,10 @@ Where this differs from ruamel.yaml 0.19.1 (intended; the differential test pins
 * An edit the document cannot make (removing an anchor an alias still uses, adding a key to
   an implicit pair in a flow sequence) raises a ``oneyaml.YAMLError`` with a ``category`` and
   writes nothing; ruamel would write the document with the alias expanded or reshaped.
-* Comments cannot be added to a loaded tree (``NotImplementedError`` at dump); the document's
-  own comments are always kept. ``.lc`` (line and column) is not provided.
+* A comment set on a loaded tree is added to what the document holds; only the document's start
+  comment replaces the comment above its first entry. It takes the column of its entry, not the
+  ``indent`` or ``column`` asked for; blank lines in it are not written. A comment that has no
+  place (inside a one-line flow collection, say) raises a ``oneyaml.YAMLError``.
 * ``typ="unsafe"`` is the safe loader; a ``!!python/...`` tag is an error. An unknown tag loads
   as ``oneyaml.Tagged`` instead of raising. Nothing is ever constructed by running code.
 * Limits (depth, alias expansion, sizes) are on; ``max_depth`` can only lower them, and
@@ -362,37 +365,34 @@ class YAML:
         src = getattr(first, "_src", None)
         if src is None:
             return None
-        h = src.doc._core.h
-        if h.count() != len(docs):
+        if src.doc._core.h.count() != len(docs):  # an edit never changes the count
             return None
         for i, root in enumerate(docs):
             if getattr(root, "_src", None) is not src or getattr(root, "_d", None) != i:
                 return None
-        if src.dirty:
-            # An earlier dump edited the document; start again from what was read, so that this
-            # dump is exactly "the input with the differences from the tree".
-            src.doc = parse(src.raw, limits=src.limits)
-            src.dirty = False
-            h = src.doc._core.h
+        # What is returned is read from a document no other dump edits, so that two dumps of
+        # one tree, on two threads or one inside the other, never see each other's edits.
+        if not src.changed:
+            out = str(src.doc), bytes(src.doc)
+            if not src.dirty:  # still unedited after it was read
+                return out
+        doc = src.doc
+        if src.changed and src.claim.acquire(blocking=False):
+            src.dirty = True  # before the first edit: ``lc`` must not read the edited text
+        else:
+            doc = parse(src.raw, limits=src.limits)
         if src.changed:
-            self._apply(src, docs, h)
-        return str(src.doc), bytes(src.doc)
+            self._apply(src, doc, docs)
+        return str(doc), bytes(doc)
 
-    def _apply(self, src: _Source, docs: list[Any], h: Any) -> None:
-        if src.comments:
-            raise NotImplementedError(
-                "comments cannot be added to data loaded from a document yet; "
-                "the document's own comments are kept"
-            )
+    def _apply(self, src: _Source, doc: Any, docs: list[Any]) -> None:
+        core = doc._core
+        h = core.h
         fix = _load.might_need_fixups(src.raw)
         digits = src.limits.int_digits if src.limits.int_digits is not None else _NONE
-        try:
-            for d, root in enumerate(docs):
-                orig = h.value(d, [])
-                if fix:
-                    orig = _load.fix_scalars(orig, h, d, digits)
-                if _apply.edit_document(h, d, root, orig):
-                    src.dirty = True
-        except BaseException:
-            src.dirty = True  # some edits may have been made
-            raise
+        for d, root in enumerate(docs):
+            orig = h.value(d, [])
+            if fix:
+                orig = _load.fix_scalars(orig, h, d, digits)
+            _apply.edit_document(core, d, root, orig)
+            _apply.write_comments(core, d, root)

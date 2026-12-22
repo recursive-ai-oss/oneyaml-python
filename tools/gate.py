@@ -17,14 +17,16 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-# More workers than this gain little and multiply peak memory (each worker imports the whole
-# suite), which matters when the gate runs under a memory cap.
-WORKERS = str(min(os.cpu_count() or 1, 16))
+def workers(pyver: str) -> str:
+    """Test processes to run. More than 16 gain little and multiply peak memory (each imports the
+    whole suite); free-threaded builds use several times as much, so they get half as many."""
+    return str(min(os.cpu_count() or 1, 8 if pyver.endswith("t") else 16))
 
 
 def main() -> int:
@@ -57,7 +59,7 @@ def main() -> int:
             e["ONEYAML_BACKEND"] = backend
         # Stress, scaling and exhaustive tests (marked slow) run in CI; GATE_SLOW=1 adds them here.
         select = [] if os.environ.get("GATE_SLOW") else ["-m", "not slow"]
-        cmd = [py, "-m", "pytest", "-q", "-n", WORKERS, "-p", "no:cacheprovider", *select]
+        cmd = [py, "-m", "pytest", "-q", "-n", workers(pyver), "-p", "no:cacheprovider", *select]
         return lambda: run(cmd, e)
 
     def run(cmd, e=env, cwd=ROOT):
@@ -81,6 +83,13 @@ def main() -> int:
             and run(["uv", "pip", "install", "-q", "--force-reinstall", "--no-deps", str(whl)])
         )
 
+    def typed_wheels():
+        built = [*wheels.glob("*.whl"), *(work / "wheels").glob("*-none-any.whl")]
+        missing = [w.name for w in built if "oneyaml/py.typed" not in zipfile.ZipFile(w).namelist()]
+        for name in missing:
+            print(f"gate: {name} has no oneyaml/py.typed")
+        return len(built) == 2 and not missing
+
     def guards_env():
         e = dict(env)
         if not e.get("PUBLICTEXT_PATTERNS"):
@@ -91,6 +100,7 @@ def main() -> int:
         ("venv + dev tools", venv_setup),
         ("ruff check", lambda: run([tool("ruff"), "check", "--no-cache", "."])),
         ("ruff format", lambda: run([tool("ruff"), "format", "--check", "--no-cache", "."])),
+        ("type check", lambda: run([tool("mypy"), "--no-incremental", "--cache-dir", os.devnull])),
         ("cargo fmt", lambda: run(["cargo", "fmt", "--check"], cwd=ROOT / "native")),
         (
             "cargo clippy",
@@ -106,6 +116,7 @@ def main() -> int:
             "pure wheel builds",
             lambda: run([sys.executable, "tools/build_pure.py", str(work / "wheels")]),
         ),
+        ("py.typed in both wheels", typed_wheels),
         ("public text (tree)", lambda: run([py, "tools/publictext.py", "--tree"], guards_env())),
         ("secret scan (tree)", lambda: run([py, "tools/secretscan.py", "--tree"])),
     ]

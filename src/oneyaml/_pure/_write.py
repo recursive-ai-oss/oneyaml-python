@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from .._styles import StyledDict, StyledList, StyledStr
 from .._types import Tagged
 from ._resolve import KEYWORDS, NUMBER_START, WORD_START
 from ._resolve import number as _number
@@ -131,7 +132,11 @@ def scalar_inline(
         s = base64.b64encode(bytes(v)).decode("ascii")
         return "!!binary " + s, ":", s
     if isinstance(v, str):
-        s = str(v)
+        # Exactly a str: what is read back must not be the caller's or our own subclass.
+        s = str.__add__(v, "")
+        if type(v) is StyledStr:
+            # A block style cannot be written on one line: double quotes hold anything.
+            hint = '"' if v.hint in '"|>' else ("'" if v.hint == "'" else None)
         if hint == '"':
             return double_quoted(s), '"', s
         if hint == "'":
@@ -243,6 +248,9 @@ class Layout:
 def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
     """A mapping key as text, and whether it needs the explicit ``? `` form (it is too long to
     be an implicit key)."""
+    if isinstance(k, Tagged) and isinstance(k.value, str):
+        text = scalar_inline(k.value, lay.key_hint, False, True, True)[0]
+        return tag_text(k.tag) + " " + text, len(k.value) > 1024
     if isinstance(k, str) and len(k) > 1024:
         return scalar_inline(k, lay.key_hint, False, False)[0], True
     if isinstance(k, (str, int, float, bool)) or k is None:
@@ -311,6 +319,13 @@ def _flow_map_items(seq: list[Any], hint: str | None) -> list[Any]:
     return out
 
 
+def block_styles(hint: str) -> tuple[str, ...]:
+    """The block scalar styles to try for a hinted string, the wanted one first."""
+    if hint == "|":
+        return ("|",)
+    return (">", "|") if hint == ">" else ()
+
+
 def block_text(
     v: Any,
     indent: int,
@@ -367,6 +382,9 @@ def block_text(
         if isinstance(x, Tagged):
             tag = tag_text(x.tag)
             x = x.value
+        if (type(x) is StyledDict or type(x) is StyledList) and x.hint == "f" and x:
+            out.append(line + " " + (tag + " " if tag else "") + flow_text(x))
+            continue
         if _is_map(x) and x:
             if is_map or tag:
                 out.append(line + (" " + tag if tag else ""))
@@ -384,24 +402,29 @@ def block_text(
         if _is_map(x) or _is_seq(x):
             out.append(line + " " + (tag + " " if tag else "") + ("{}" if _is_map(x) else "[]"))
             continue
-        if isinstance(x, str) and "\n" in x and not tag:
+        styles: tuple[str, ...] = ()
+        if type(x) is StyledStr:
+            styles = block_styles(x.hint)
+        elif isinstance(x, str) and "\n" in x and not tag:
+            styles = ("|",)
+        if styles:
             ci = ind + (step if is_map else 2)
-            blk = block_scalar(x, "|", ci, nl, None, ind, False)
-            if (
-                blk is not None
-                and after is not None
-                and after >= ci
-                and all(f[1] >= len(f[0]) for f in stack)
-            ):
-                blk = None
-            if blk is not None:
+            last = all(f[1] >= len(f[0]) for f in stack)
+            written = None
+            for style in styles:
+                blk = block_scalar(x, style, ci, nl, None, ind, False)
+                if blk is None or (after is not None and after >= ci and last):
+                    continue
                 text, t = blk
                 extra = t - 1 if t > 1 else 0
-                if t > 1 and all(f[1] >= len(f[0]) for f in stack):
+                if t > 1 and last:
                     extra = t - following  # this scalar ends the text
                 if extra >= 0:
-                    out.append(line + " " + text + nl * extra)
-                    continue
+                    written = (tag + " " if tag else "") + text + nl * extra
+                    break
+            if written is not None:
+                out.append(line + " " + written)
+                continue
         text, _style, _val = scalar_inline(x, lay.hint if len(stack) == 1 else None)
         out.append(line + " " + (tag + " " if tag else "") + text)
     return nl.join(out)

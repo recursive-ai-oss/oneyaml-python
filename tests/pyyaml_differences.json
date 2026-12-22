@@ -146,6 +146,13 @@
   ],
   "reason": "PyYAML rejects input that YAML 1.2 accepts"
  },
+ "own/edit/replace-tab-led-root-flow-mapping-keeps-the-tab": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "a tab before a root flow collection: YAML 1.2.2 allows it as separation white space (productions 69 and 81); PyYAML refuses it"
+ },
  "own/edit/set-keep-scalar-of-a-line-of-spaces-with-no-final-line-break-to-an-integer": {
   "backends": [
    "pure",

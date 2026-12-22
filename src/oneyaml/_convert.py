@@ -14,13 +14,14 @@ from operator import itemgetter
 from typing import Any
 
 from ._errors import LimitError
-from ._types import FrozenMapping, Tagged
+from ._styles import Wrapper
+from ._types import FrozenMapping, Tagged, frozen_entries, tagged_parts
 
 # The same depth the writers refuse.
 MAX_DEPTH = 10_000
 
 # Python 3.15 and later have a built-in immutable mapping.
-FROZENDICT: type | None = getattr(builtins, "frozendict", None)
+FROZENDICT: Any = getattr(builtins, "frozendict", None)
 
 _MAPPINGS: tuple[type, ...] = (dict, FrozenMapping) + ((FROZENDICT,) if FROZENDICT else ())
 _SCALARS = (str, int, float, bytes, bytearray, memoryview)
@@ -37,7 +38,7 @@ def _key(k: Any) -> Any:
     return k
 
 
-def convert(obj: Any, default: Any, sort_keys: bool, node_type: type | None = None) -> Any:  # noqa: C901
+def convert(obj: Any, default: Any, sort_keys: bool, node_type: Any = None) -> Any:  # noqa: C901
     """``obj`` with unknown objects replaced through ``default`` and mappings sorted by key if
     ``sort_keys``; values the writers know are copied as plain lists and dicts. A document or
     view (``node_type``) stands for its current value."""
@@ -53,6 +54,10 @@ def convert(obj: Any, default: Any, sort_keys: bool, node_type: type | None = No
         if item.__class__ is int:
             on_path.discard(item)
             continue
+        if len(item) == 5:  # a style wrapper waiting for its content
+            _, wrapper, box, holder, slot = item
+            holder[slot] = wrapper(box[0])
+            continue
         if len(item) == 4:
             value, holder, slot, depth = item
         else:  # a Tagged waiting for its content
@@ -60,6 +65,13 @@ def convert(obj: Any, default: Any, sort_keys: bool, node_type: type | None = No
             holder[slot] = done[vid] = Tagged(tag, box[0])
             continue
         t = type(value)
+        if issubclass(t, Wrapper):
+            if value.hint in "fb" and hasattr(value, "value"):
+                stack.append((None, t, box := [None], holder, slot))
+                stack.append((value.value, box, 0, depth))
+            else:
+                holder[slot] = value
+            continue
         if t in _EXACT:
             holder[slot] = value
             continue
@@ -103,6 +115,8 @@ def convert(obj: Any, default: Any, sort_keys: bool, node_type: type | None = No
                 stack.append((x, new_list, i, depth + 1))
         elif is_map:
             entries = []
+            if isinstance(value, FrozenMapping):
+                frozen_entries(value)  # refuse a broken one before reading through it
             for entry in value.items():
                 k, v = entry
                 if FROZENDICT is not None and type(k) is not str:
@@ -126,7 +140,8 @@ def convert(obj: Any, default: Any, sort_keys: bool, node_type: type | None = No
             for k, v in entries:
                 stack.append((v, new_map, k, depth + 1))
         else:
-            box: list[Any] = [None]
-            stack.append((None, value.tag, box, holder, slot, vid))
-            stack.append((value.value, box, 0, depth + 1))
+            content: list[Any] = [None]
+            tag, inner = tagged_parts(value)
+            stack.append((None, tag, content, holder, slot, vid))
+            stack.append((inner, content, 0, depth + 1))
     return root[0]

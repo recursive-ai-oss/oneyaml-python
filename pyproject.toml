@@ -45,7 +45,9 @@ Changelog = "https://github.com/recursive-ai-oss/oneyaml-python/blob/main/CHANGE
 dev = [
     "pytest>=8",
     "pytest-xdist>=3.6",
-    "ruff>=0.9",
+    # Pinned: a new release brings new findings; move it on purpose.
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "maturin>=1.9,<2",
     # The compat tests compare with the real libraries.
     "pyyaml==6.0.3",
@@ -62,6 +64,29 @@ manifest-path = "native/Cargo.toml"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+# The type check covers what callers see: the public modules, and a file that uses the API the
+# way a caller would. The pure backend's and compat modules' internals are not checked.
+[tool.mypy]
+files = [
+    "src/oneyaml/__init__.py",
+    "src/oneyaml/_api.py",
+    "src/oneyaml/_convert.py",
+    "src/oneyaml/_document.py",
+    "src/oneyaml/_errors.py",
+    "src/oneyaml/_limits.py",
+    "src/oneyaml/_types.py",
+    "src/oneyaml/compat/__init__.py",
+    "tests/typing/public_api.py",
+]
+mypy_path = "src"
+explicit_package_bases = true
+python_version = "3.10"
+strict_equality = true
+warn_unused_ignores = true
+check_untyped_defs = true
+disallow_untyped_calls = true
+follow_imports = "silent"
 
 [tool.ruff]
 line-length = 100

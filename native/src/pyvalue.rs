@@ -259,14 +259,14 @@ fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<
         return Ok(open_map(entries, id));
     }
     if obj.is_instance(classes::frozen_mapping(py)?)? {
-        let inner = obj.getattr("_items")?;
+        let inner = classes::frozen_entries(obj)?;
         let d = inner.cast::<PyDict>().map_err(PyErr::from)?;
         let entries = d.items().iter().map(pair).collect::<PyResult<_>>()?;
         return Ok(open_map(entries, id));
     }
     if obj.is_instance(classes::tagged(py)?)? {
-        let tag: String = obj.getattr("tag")?.extract()?;
-        let value = obj.getattr("value")?;
+        let (tag, value) = classes::tagged_parts(obj)?;
+        let tag: String = tag.extract()?;
         return Ok(Step::Open(
             Frame::Tagged {
                 tag,

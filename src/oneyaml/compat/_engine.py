@@ -81,7 +81,7 @@ class BaseResolver:
         self.resolver_prefix_paths: list[list] = []
 
     @classmethod
-    def add_implicit_resolver(cls, tag, regexp, first):
+    def add_implicit_resolver(cls, tag: str, regexp: Any, first: Any) -> None:
         if "yaml_implicit_resolvers" not in cls.__dict__:
             cls.yaml_implicit_resolvers = {k: v[:] for k, v in cls.yaml_implicit_resolvers.items()}
         if first is None:
@@ -90,7 +90,7 @@ class BaseResolver:
             cls.yaml_implicit_resolvers.setdefault(ch, []).append((tag, regexp))
 
     @classmethod
-    def add_path_resolver(cls, tag, path, kind=None):
+    def add_path_resolver(cls, tag: str, path: Any, kind: Any = None) -> None:
         """Give the nodes at ``path`` (a list of keys and indexes) the tag ``tag``."""
         if "yaml_path_resolvers" not in cls.__dict__:
             cls.yaml_path_resolvers = cls.yaml_path_resolvers.copy()
@@ -591,6 +591,14 @@ def _parent_of(stack: list[list]) -> tuple[Any, Any]:
 
 # ---- constructor -------------------------------------------------------------------------------
 
+_PAIR_KINDS = frozenset(("omap", "pairs"))
+
+
+def _is_tagged_pair(node: Node) -> bool:
+    """A one-entry mapping with a tag of its own."""
+    return node.id == "mapping" and node.tag != _YAML + "map" and len(node.value) == 1
+
+
 _NO_DIGITS = re.compile(r"[-+]?0[bx]_*\Z").match
 _MISSING = object()
 
@@ -618,13 +626,13 @@ class BaseConstructor:
         self._found: dict[str, tuple[Any, str | None] | None] = {}
 
     @classmethod
-    def add_constructor(cls, tag, constructor):
+    def add_constructor(cls, tag: str | None, constructor: Any) -> None:
         if "yaml_constructors" not in cls.__dict__:
             cls.yaml_constructors = cls.yaml_constructors.copy()
         cls.yaml_constructors[tag] = constructor
 
     @classmethod
-    def add_multi_constructor(cls, tag_prefix, multi_constructor):
+    def add_multi_constructor(cls, tag_prefix: str | None, multi_constructor: Any) -> None:
         if "yaml_multi_constructors" not in cls.__dict__:
             cls.yaml_multi_constructors = cls.yaml_multi_constructors.copy()
         cls.yaml_multi_constructors[tag_prefix] = multi_constructor
@@ -918,6 +926,31 @@ class BaseConstructor:
                         done[node] = text
                     else:
                         done[node] = self._finish(kind, node, text)
+                    work.pop()
+                    continue
+                # PyYAML reads an item of !!omap and !!pairs as its one key and value, whatever
+                # the item's own tag says: no constructor runs for the item.
+                if (
+                    kind in _PAIR_KINDS
+                    and node.id == "sequence"
+                    and any(_is_tagged_pair(c) for c in node.value)
+                ):
+                    kids = []
+                    for c in node.value:
+                        kids.extend(c.value[0] if _is_tagged_pair(c) else (c,))
+                    missing = [c for c in kids if c not in done]
+                    if missing:
+                        missing.reverse()
+                        work.extend(missing)
+                        continue
+                    pairs = []
+                    for c in node.value:
+                        if _is_tagged_pair(c):
+                            k, v = c.value[0]
+                            pairs.append((done[k], done[v]))
+                        else:
+                            pairs.extend(self._finish(kind, node, [done[c]]))
+                    done[node] = pairs
                     work.pop()
                     continue
                 if self._slow:

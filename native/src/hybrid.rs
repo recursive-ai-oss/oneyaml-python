@@ -129,6 +129,9 @@ fn drive<'py, 's>(
     let conv = Conv {
         cap: lim.digits,
         mode: Mode::Yaml11,
+        options: false,
+        merge: false,
+        float_text: false,
     };
     let mut builder = Builder::hooked(py, lim, false);
     let mut maker = Maker::new(py, text);

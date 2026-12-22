@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import subprocess
 import sys
@@ -68,7 +69,8 @@ def test_bad_value_is_rejected():
 
 def test_active_backend_matches_env():
     want = os.environ.get("ONEYAML_BACKEND", "auto")
-    # A run restricted to the pure backend has no native module to pick.
-    has_native = "native" in os.environ.get("ONEYAML_TEST_BACKENDS", "native,pure").split(",")
+    # Which backend ``auto`` picks depends on whether the native module is installed, not on
+    # which backends the tests were told to run.
+    has_native = importlib.util.find_spec("oneyaml._native") is not None
     assert oneyaml.backend == ("pure" if want == "pure" or not has_native else "native")
     assert isinstance(oneyaml.__version__, str)

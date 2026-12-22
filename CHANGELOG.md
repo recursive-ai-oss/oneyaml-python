@@ -26,6 +26,9 @@ The first release.
   a view as its current value, and `copy`/`deepcopy` give plain data.
 - `Document.patch` and `Document.merge_patch` apply RFC 6902 and RFC 7396 patches, all or nothing
   ([patches](docs/guide.md#patches)).
+- `insert(position, key, value)` on mappings, `set_comment(key, eol=..., above=...)`, and the
+  style wrappers `Literal`, `Folded`, `SingleQuoted`, `DoubleQuoted`, `Plain`, `Flow` and `Block`,
+  in edits and in `dumps` ([styles, positions and comments](docs/guide.md#styles-positions-and-comments)).
 - `Limits`, with defaults on every read, `Limits.untrusted()` for input you don't control and
   `Limits.none()` ([limits](docs/guide.md#limits-and-untrusted-input)).
 - `YAMLError`, a `ValueError`, with `ParseError`, `LimitError`, `PatchError` and

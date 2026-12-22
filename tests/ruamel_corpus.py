@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import math
 import pathlib
+import re
 from typing import Any
 
 import oneyaml
@@ -91,6 +92,8 @@ def load_difference(theirs_cls: Any, text: str, typ: str) -> str | None:
     if ref_err is not None:
         return "ruamel rejects input that YAML 1.2 accepts"
     if got_err is not None:
+        if re.search(r"refers to a node that contains it|a recursive alias", str(got_err)):
+            return "ruamel builds a collection that contains itself; oneyaml refuses"
         return (
             "the limits refuse input that ruamel builds"
             if got_err.category == "limit"
@@ -183,3 +186,137 @@ def edit_outcome(text: str, name: str) -> str:
     except oneyaml.YAMLError:
         return "unreadable"
     return "ok" if same(back, expected) else "wrong"
+
+
+# ---- insert, style strings, comments and lc ------------------------------------------------------
+
+FEATURES = ("insert", "literal", "quoted", "eol-comment", "above-comment", "start-comment")
+_MARK = "added note"
+
+
+def _first(data: Any, want: type) -> Any:
+    """The path of the first non-empty collection of type ``want``, outermost first."""
+    found = [p for p, n in _paths(data) if isinstance(n, want) and n]
+    return min(found, key=lambda p: (len(p), str(p))) if found else None
+
+
+def feature_edit(module: str, data: Any, name: str) -> Any:
+    """The edit ``name`` as a function that applies it in place with the classes of ``module``,
+    or None when ``data`` has no place for it."""
+    import importlib
+
+    strings = importlib.import_module(module + ".scalarstring")
+    maps = _first(data, dict)
+    if name in ("literal", "quoted"):
+        leaves = sorted(
+            (p for p, n in _paths(data) if p and not isinstance(n, (dict, list))),
+            key=lambda p: (len(p), str(p)),
+        )
+        if not leaves:
+            return None
+        path = leaves[-1]
+        value = (
+            strings.LiteralScalarString("one\ntwo\n")
+            if name == "literal"
+            else strings.DoubleQuotedScalarString("in quotes")
+        )
+        return lambda x: _get(x, path[:-1]).__setitem__(path[-1], value)
+    if maps is None:
+        return None
+    keys = list(_get(data, maps))
+    if name == "insert":
+        return lambda x: _get(x, maps).insert(len(keys) // 2, "zz_new", "v")
+    if name == "eol-comment":
+        return lambda x: _get(x, maps).yaml_add_eol_comment(_MARK, keys[0])
+    if name == "above-comment":
+        return lambda x: _get(x, maps).yaml_set_comment_before_after_key(keys[-1], before=_MARK)
+    return lambda x: _get(x, maps).yaml_set_start_comment(_MARK)
+
+
+def _plain_data(value: Any) -> Any:
+    """``value`` with style strings as the text they hold."""
+    if isinstance(value, dict):
+        return {k: _plain_data(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain_data(v) for v in value]
+    return str(value) if isinstance(value, str) else value
+
+
+def _apply_feature(cls: Any, module: str, text: str, name: str) -> tuple[str, Any]:
+    """``(outcome, expected data)``: "ok" when the output reads back as the edited data and holds
+    the comment asked for."""
+    import io
+
+    y = cls()
+    data = y.load(text)
+    edit = feature_edit(module, data, name)
+    assert edit is not None
+    edit(data)
+    expected = _plain_data(data)  # the tree is what the output has to read back as
+    out = io.StringIO()
+    try:
+        y.dump(data, out)
+    except oneyaml.YAMLError as exc:
+        said = re.sub(r" \(line \d+.*\)$", "", str(exc))
+        return f"refuses: {said}", expected
+    except Exception:
+        return "fails", expected
+    try:
+        back = _plain_data(YAML().load(out.getvalue()))
+    except oneyaml.YAMLError:
+        return "writes a document that does not read back", expected
+    if not same(back, expected):
+        return "writes different data", expected
+    if name.endswith("comment") and _MARK not in out.getvalue():
+        return "leaves the comment out", expected
+    return "ok", expected
+
+
+def _lc_table(data: Any) -> list:
+    out = []
+    for path, node in sorted(_paths(data), key=lambda t: str(t[0])):
+        if not isinstance(node, (dict, list)):
+            continue
+        out.append((path, "start", (node.lc.line, node.lc.col)))
+        for k in node if isinstance(node, dict) else range(len(node)):
+            if isinstance(node, dict):
+                out.append((path, "key", tuple(node.lc.key(k))))
+                out.append((path, "value", tuple(node.lc.value(k))))
+            else:
+                out.append((path, "item", tuple(node.lc.item(k))))
+    return out
+
+
+def _is_empty_value(data: Any, path: tuple, kind: str, _at: tuple) -> bool:
+    if kind not in ("value", "item"):
+        return False
+    node = _get(data, path)
+    keys = node if isinstance(node, dict) else range(len(node))
+    return any(node[k] is None for k in keys)
+
+
+def lc_difference(theirs_cls: Any, text: str) -> str | None:
+    ref = _lc_table(theirs_cls().load(text))
+    got = _lc_table(YAML().load(text))
+    if ref == got:
+        return None
+    data = oneyaml.loads(text)
+    differ = [a for a, b in zip(ref, got, strict=False) if a != b]
+    if len(ref) == len(got) and all(_is_empty_value(data, *row) for row in differ):
+        return "lc: an empty value is just after its indicator; ruamel points at the next token"
+    kinds = sorted({a[1] for a in differ})
+    return "lc differs: " + ", ".join(kinds) if kinds else "lc differs: entries"
+
+
+def feature_difference(theirs_cls: Any, text: str, name: str) -> tuple[str | None, str]:
+    """``(difference, our outcome)``; a difference is None when both did alike."""
+    try:
+        theirs = _apply_feature(theirs_cls, "ruamel.yaml", text, name)[0]
+    except Exception:
+        theirs = "fails"
+    ours = _apply_feature(YAML, "oneyaml.compat.ruamel", text, name)[0]
+    if theirs == ours:
+        return None, ours
+    theirs = "does it" if theirs == "ok" else theirs
+    ours_said = "does it" if ours == "ok" else ours
+    return f"ruamel {theirs}; oneyaml {ours_said}", ours

@@ -5,32 +5,36 @@ as on the plain types, at the plain types' speed. A loaded tree remembers the do
 from; when it is dumped, the document is edited to match the tree, so what the program did not
 change keeps its bytes. The mutating methods below only note that something changed.
 
-Comments are written for data built in the program: ``yaml_set_start_comment``,
-``yaml_set_comment_before_after_key`` and ``yaml_add_eol_comment`` take effect when the data is
-dumped without a document behind it. On a loaded tree they raise ``NotImplementedError`` at dump
-time instead of being dropped; the comments already in the document are kept.
+``yaml_set_start_comment``, ``yaml_set_comment_before_after_key`` and ``yaml_add_eol_comment``
+take effect when the data is dumped, into a loaded document as into data built in the program;
+the comments already in a document are kept. ``lc`` gives the lines and columns of a loaded tree
+as it was read.
 """
 
 from __future__ import annotations
 
 from copy import deepcopy
+from threading import Lock
 from typing import Any
 
-__all__ = ["CommentedMap", "CommentedSeq"]
+from ..._document import parse
+
+__all__ = ["CommentedMap", "CommentedSeq", "LineCol"]
 
 
 class _Source:
     """The document a loaded tree came from, shared by every container of the tree."""
 
-    __slots__ = ("changed", "comments", "dirty", "doc", "limits", "raw")
+    __slots__ = ("changed", "claim", "dirty", "doc", "limits", "pristine", "raw")
 
     def __init__(self, raw: Any, doc: Any, limits: Any) -> None:
-        self.raw = raw  # the input, to read again when an earlier dump edited the document
-        self.doc = doc
+        self.raw = raw  # the input, to read again once a dump has taken ``doc`` to edit
+        self.doc = doc  # the document as loaded; only the dump that takes ``claim`` edits it
         self.limits = limits
         self.changed = False  # some container of the tree was mutated
-        self.dirty = False  # the document holds edits from an earlier dump
-        self.comments = False  # a comment was set on a container of the tree
+        self.claim = Lock()  # taken once, by the first dump that edits, and never released
+        self.dirty = False  # ``doc`` holds, or is about to hold, the edits of a dump
+        self.pristine: Any = None  # the document as read, for positions once ``doc`` is edited
 
 
 class _Extras:
@@ -88,6 +92,93 @@ def _eol(text: str) -> str:
     return text if text.startswith("#") else "# " + text
 
 
+class LineCol:
+    """Where a loaded container and its entries were in the text, as ruamel's ``lc``: lines
+    and columns count from 0. They are those of the document as read; data built in the program
+    has none."""
+
+    __slots__ = ("_found", "_node")
+
+    def __init__(self, node: Any) -> None:
+        self._node = node
+        # The positions and, for a mapping, the index of each key: one pair, set at once, so
+        # another thread never finds one without the other.
+        self._found: tuple[Any, dict | None] | None = None
+
+    def _read(self) -> tuple[Any, dict | None]:
+        found = self._found
+        if found is None:
+            node = self._node
+            path: list = []
+            while node._at is not None:
+                node, key = node._at
+                path.append(str(key) if isinstance(node, list) else key)
+            src = node._src
+            if src is None or node._d is None:
+                return None, None
+            path.reverse()
+            found = self._found = self._places(src, node._d, path)
+        return found
+
+    def _places(self, src: _Source, d: int, path: list) -> tuple[Any, dict | None]:
+        """The positions in the document as read, which a dump may be editing."""
+
+        def of(doc: Any) -> tuple[Any, dict | None]:
+            h = doc._core.h
+            marks = h.marks(d, path)
+            if not isinstance(self._node, dict):
+                return marks, None
+            return marks, {k: i for i, k in enumerate(h.keys(d, path))}
+
+        with src.doc._core.lock:
+            # A dump says it is about to edit before it does, and edits under this lock. The
+            # second look is for a dump made on this thread while the read was under way.
+            if not src.dirty:
+                found = of(src.doc)
+                if not src.dirty:
+                    return found
+        if src.pristine is None:
+            src.pristine = parse(src.raw, limits=src.limits)
+        with src.pristine._core.lock:
+            return of(src.pristine)
+
+    @property
+    def line(self) -> int | None:
+        marks = self._read()[0]
+        return None if marks is None else marks[0] - 1
+
+    @property
+    def col(self) -> int | None:
+        marks = self._read()[0]
+        return None if marks is None else marks[1] - 1
+
+    def _entry(self, key: Any) -> tuple:
+        marks, keys = self._read()
+        if marks is None:
+            raise KeyError(key)
+        if keys is not None:
+            return marks[2][keys[key]]
+        if isinstance(key, int) and 0 <= key < len(marks[2]):
+            return marks[2][key]
+        raise KeyError(key)
+
+    def key(self, key: Any) -> tuple[int, int]:
+        """``(line, column)`` of the key ``key`` of a mapping."""
+        line, col = self._entry(key)[:2]
+        if line is None:
+            raise KeyError(key)
+        return line - 1, col - 1
+
+    def value(self, key: Any) -> tuple[int, int]:
+        """``(line, column)`` of the value of the key ``key``."""
+        line, col = self._entry(key)[2:]
+        return line - 1, col - 1
+
+    def item(self, index: int) -> tuple[int, int]:
+        """``(line, column)`` of the item ``index`` of a sequence."""
+        return self.value(index)
+
+
 class _Mixin:
     """What both containers share: the document link and the comment helpers."""
 
@@ -102,12 +193,18 @@ class _Mixin:
             x = self._x = _Extras()
         return x
 
-    def _note(self, comment: bool = False) -> None:
+    def _note(self) -> None:
         s = self._src
         if s is not None:
             s.changed = True
-            if comment:
-                s.comments = True
+
+    @property
+    def lc(self) -> LineCol:
+        # Kept, so that asking about every entry reads the positions once.
+        lc = self._lc
+        if lc is None:
+            lc = self._lc = LineCol(self)
+        return lc
 
     @property
     def ca(self) -> _Extras:
@@ -127,35 +224,42 @@ class _Mixin:
     def yaml_set_start_comment(self, comment: str, indent: int = 0) -> None:
         """Comment lines before the first entry."""
         self._extras().start = _comment_lines(comment, indent)
-        self._note(True)
+        self._note()
 
     def yaml_set_comment_before_after_key(
-        self, key: Any, before: str | None = None, indent: int = 0, after: str | None = None
+        self,
+        key: Any,
+        before: str | None = None,
+        indent: int = 0,
+        after: str | None = None,
+        after_indent: int | None = None,
     ) -> None:
         """Comment lines above the entry ``key`` (an index in a sequence) and below its line."""
         x = self._extras()
         if before is not None:
             x.before[key] = _comment_lines(before, indent)
         if after is not None:
-            x.after[key] = _comment_lines(after, indent)
-        self._note(True)
+            x.after[key] = _comment_lines(after, indent if after_indent is None else after_indent)
+        self._note()
 
     def yaml_add_eol_comment(self, comment: str, key: Any, column: int | None = None) -> None:
         """A comment at the end of the line of the entry ``key``."""
         self._extras().eol[key] = _eol(comment)
-        self._note(True)
+        self._note()
 
 
 class CommentedMap(_Mixin, dict):
     """A mapping read from YAML: a ``dict`` in document order."""
 
-    __slots__ = ("_d", "_src", "_x")
+    __slots__ = ("_at", "_d", "_lc", "_src", "_x")
 
     def __init__(self, *args: Any, **kw: Any) -> None:
         dict.__init__(self, *args, **kw)
         self._src = None
         self._d = None
         self._x = None
+        self._at = None
+        self._lc = None
 
     # -- mutation: the same as dict's, plus a note for the next dump
 
@@ -229,6 +333,7 @@ class CommentedMap(_Mixin, dict):
         # document as it was read.
         new._src = self._src
         new._d = self._d
+        new._at = self._at
         return new
 
     def __reduce__(self) -> Any:
@@ -238,13 +343,15 @@ class CommentedMap(_Mixin, dict):
 class CommentedSeq(_Mixin, list):
     """A sequence read from YAML: a ``list``."""
 
-    __slots__ = ("_d", "_src", "_x")
+    __slots__ = ("_at", "_d", "_lc", "_src", "_x")
 
     def __init__(self, *args: Any) -> None:
         list.__init__(self, *args)
         self._src = None
         self._d = None
         self._x = None
+        self._at = None
+        self._lc = None
 
     def __setitem__(self, index: Any, value: Any) -> None:
         self._note()
@@ -310,6 +417,7 @@ class CommentedSeq(_Mixin, list):
         new._x = self._x
         new._src = self._src
         new._d = self._d
+        new._at = self._at
         return new
 
     def __reduce__(self) -> Any:

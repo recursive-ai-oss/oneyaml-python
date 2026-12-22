@@ -15,12 +15,12 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use oneyaml::{
-    ColumnUnit, Document, DocumentMut, EditError, LineIndex, MappingRef, MergePatch, NodeId,
-    NodeKind, NodeRef, Patch, PatchErrorKind, PatchOp, ScalarStyle, Stream, Value,
+    ColumnUnit, Document, DocumentMut, EditError, LineIndex, MergePatch, NodeId, NodeKind, NodeRef,
+    Patch, PatchErrorKind, PatchOp, ScalarStyle, Stream, Value,
 };
 use oneyaml_syntax::decode_strict;
 use pyo3::buffer::PyBuffer;
@@ -116,7 +116,7 @@ fn tokens(path: &Bound<'_, PyAny>) -> PyResult<Vec<Tok>> {
                     ..Lim::DEFAULT
                 },
             ) {
-                Ok(v @ (Value::Sequence(_) | Value::Mapping(_))) => Tok::Key(v),
+                Ok(v @ (Value::Sequence(_) | Value::Mapping(_) | Value::Tagged(_))) => Tok::Key(v),
                 _ => {
                     return Err(PyTypeError::new_err(
                         "a path token is a str, int, float, bool, None, tuple or FrozenMapping",
@@ -159,60 +159,48 @@ impl Miss {
     }
 }
 
-/// The longest source text, in bytes, of a mapping this reads itself. An entry takes at least
-/// five bytes (`a: 1` and a line break), so a mapping this short has fewer than 32 entries,
-/// which is as many as the engine reads by scanning: from 64 nodes on it keeps a key index that
-/// survives edits, and a lookup through that is cheaper than any scan of ours. Counting entries
-/// to tell the two apart would cost more than the scan saves; the length is known without
-/// reading any.
-const SHORT: usize = 120;
-
-/// Whether `s`, written as a plain scalar, always reads as that very string: it starts with a
-/// letter, has only letters, digits and underscores, and is not one of the words either schema
-/// reads as null, a boolean or a number.
-fn plain_word(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.first().is_some_and(u8::is_ascii_alphabetic)
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
-        && ["null", "true", "false", "yes", "no", "on", "off", "y", "n"]
-            .iter()
-            .all(|w| !s.eq_ignore_ascii_case(w))
+/// Why a locked section gave up. It is carried out as plain data: the exception is built once
+/// the lock is released, because building it runs Python code (and so may run a finalizer,
+/// which must be able to use the document).
+enum Refusal {
+    Miss(Miss),
+    /// `Fail::Py` holds only exceptions PyO3 creates when they are raised.
+    Fail(Fail),
+    Patch(Box<oneyaml::PatchError>),
 }
 
-/// A lookup by text in a short mapping that reads the keys itself instead of asking the
-/// engine, whose scan of a mapping resolves every key it passes to a value (a few
-/// thousand instructions per key). `Some(answer)` is the engine's answer; `None` means this
-/// could not tell and the engine must be asked.
-///
-/// It answers only for a word that is the same string however it is written, and only where
-/// that is plain to see: every key before the one that reads as the word is a scalar and not
-/// the merge key, and that one carries no tag. The first such key is the answer (a stream with
-/// duplicate keys is refused when it is read, and an edit never makes one). A mapping
-/// too long to be sure of is left to the engine, so no key read here is large and no lookup in
-/// a mapping the engine indexes pays for a scan.
-fn near_get<'d>(m: MappingRef<'d>, s: &str) -> Option<Option<NodeRef<'d>>> {
-    let span = m.node().span();
-    if span.end - span.start > SHORT || !plain_word(s) {
-        return None;
-    }
-    for (k, v) in m.iter() {
-        let sc = if k.kind() == NodeKind::Scalar {
-            k.as_scalar()?
-        } else {
-            return None; // an alias, a collection: leave it to the engine
-        };
-        let text = sc.value();
-        if text == s {
-            let plain_or_quoted = matches!(
-                sc.style(),
-                ScalarStyle::Plain | ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
-            );
-            return (plain_or_quoted && matches!(k.tag(), Ok(None))).then_some(Some(v));
-        } else if text == "<<" {
-            return None;
+impl Refusal {
+    fn into_err(self, py: Python<'_>) -> PyErr {
+        match self {
+            Refusal::Miss(m) => m.into_err(py),
+            Refusal::Fail(f) => Handle::fail(py, f),
+            Refusal::Patch(e) => patch_pyerr(py, &e),
         }
     }
-    Some(None)
+}
+
+impl From<Miss> for Refusal {
+    fn from(m: Miss) -> Self {
+        Refusal::Miss(m)
+    }
+}
+
+impl From<PyErr> for Refusal {
+    fn from(e: PyErr) -> Self {
+        Refusal::Fail(Fail::Py(e))
+    }
+}
+
+impl From<EditError> for Refusal {
+    fn from(e: EditError) -> Self {
+        Refusal::Fail(edit_fail(&e))
+    }
+}
+
+impl From<oneyaml::PatchError> for Refusal {
+    fn from(e: oneyaml::PatchError) -> Self {
+        Refusal::Patch(Box::new(e))
+    }
 }
 
 type Entry<'d> = (Value, NodeRef<'d>);
@@ -224,9 +212,6 @@ fn find_entry<'d>(map: NodeRef<'d>, tok: &Tok) -> Result<Option<Entry<'d>>, Miss
     };
     match tok {
         Tok::Text(s) => {
-            if let Some(found) = near_get(m, s) {
-                return Ok(found.map(|v| (Value::String(s.clone()), v)));
-            }
             if let Some(v) = m.get(s.as_str()) {
                 return Ok(Some((Value::String(s.clone()), v)));
             }
@@ -235,10 +220,16 @@ fn find_entry<'d>(map: NodeRef<'d>, tok: &Tok) -> Result<Option<Entry<'d>>, Miss
         }
         other => {
             let key = other.key_value();
-            if matches!(key, Value::Sequence(_) | Value::Mapping(_)) {
+            if matches!(
+                key,
+                Value::Sequence(_) | Value::Mapping(_) | Value::Tagged(_)
+            ) {
                 // The engine's index holds scalar keys; a collection key is found by reading.
                 for (k, v) in m.iter() {
-                    if matches!(k.kind(), NodeKind::Mapping | NodeKind::Sequence)
+                    // An alias key is the collection it names.
+                    let k = k.resolved();
+                    if (matches!(key, Value::Tagged(_))
+                        || matches!(k.kind(), NodeKind::Mapping | NodeKind::Sequence))
                         && k.deserialize::<Value>().is_ok_and(|r| r == key)
                     {
                         return Ok(Some((key, v)));
@@ -537,7 +528,7 @@ fn edit_fail(e: &EditError) -> Fail {
     }
 }
 
-/// The kit category for a problem found while parsing a document. The parser reports a few
+/// The error category of a problem found while parsing a document. The parser reports a few
 /// problems of meaning (an alias with no anchor, a tag that does not fit its value) in the
 /// range of its late checks; to a caller they are syntax errors, as they are in a load.
 fn engine_fail(e: &oneyaml::Error) -> Fail {
@@ -551,6 +542,24 @@ fn engine_fail(e: &oneyaml::Error) -> Fail {
         message: d.message.clone(),
         at: Some(d.primary.span.start),
     }
+}
+
+/// Why the text an edit made cannot become the stream. It has no position: the caller never
+/// sees that text.
+fn reread_fail(e: &oneyaml::Error) -> Refusal {
+    let mut fail = engine_fail(e);
+    if let Fail::Yaml {
+        category,
+        message,
+        at,
+    } = &mut fail
+    {
+        *at = None;
+        if *category == "limit" {
+            *message = format!("the edited document would exceed a limit: {message}");
+        }
+    }
+    Refusal::Fail(fail)
 }
 
 // ---- building Python values from nodes ---------------------------------------------------------
@@ -784,7 +793,9 @@ struct State {
     version: u64,
     /// The stream's text and its line index, built when a position is first asked for and
     /// dropped by the next edit.
-    lines: Option<(String, LineIndex)>,
+    lines: Option<Arc<Lines>>,
+    /// Edits attempted, so that a read can tell whether what it worked out still holds.
+    edits: u64,
     /// Nodes per document, counted when first needed and dropped by the next edit.
     nodes: HashMap<usize, usize>,
     /// The codec the input was read in, fixed at parse time (a stream may have no documents).
@@ -812,6 +823,19 @@ impl State {
             tree.emit().into_bytes()
         }
     }
+}
+
+type Lines = (String, LineIndex);
+
+/// One document as it was when a read began. Taking it costs no copy: the engine shares the
+/// tree, and copies it only if an edit comes while the snapshot is still alive. A read walks
+/// the snapshot with the lock released, so the Python objects it creates (each of which can run
+/// a finalizer) never do so while the lock is held.
+struct Snapshot {
+    doc: Document,
+    edits: u64,
+    /// The document's node count, when an earlier read had to work it out.
+    nodes: Option<usize>,
 }
 
 /// The lock on a handle's state, which says who holds it for as long as it does.
@@ -915,6 +939,7 @@ pub fn parse(
                         stream,
                         version: 0,
                         lines: None,
+                        edits: 0,
                         nodes: HashMap::new(),
                         encoding,
                         text_is_bytes: encoding == "utf-8",
@@ -974,24 +999,104 @@ impl Handle {
         })
     }
 
+    /// Run `f` on the locked state; a refusal becomes its exception after the lock is
+    /// released.
+    fn locked<T>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(&mut State) -> Result<T, Refusal>,
+    ) -> PyResult<T> {
+        let mut st = self.lock(py)?;
+        let result = f(&mut st);
+        drop(st);
+        result.map_err(|r| r.into_err(py))
+    }
+
+    /// The stream's bytes and the number of edits attempted before they were taken.
+    fn current_bytes<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyBytes>, u64)> {
+        let (bytes, edits) = {
+            let st = self.lock(py)?;
+            if st.text_is_bytes && !st.touched {
+                // Untouched: the text is the source, copied once straight into the result.
+                // A `bytes` object is not tracked by the collector, so making one cannot
+                // run a finalizer while the lock is held.
+                let src = st.stream.syntax().source().as_bytes();
+                let out = PyBytes::new_with(py, src.len(), |out| {
+                    out.copy_from_slice(src);
+                    Ok(())
+                })?;
+                return Ok((out, st.edits));
+            }
+            (st.written_bytes(), st.edits)
+        };
+        // Built with the lock released: allocating can run a finalizer, which must be
+        // able to use the document.
+        Ok((PyBytes::new(py, &bytes), edits))
+    }
+
     fn doc<'a>(st: &'a mut State, d: usize) -> PyResult<DocumentMut<'a>> {
         st.stream
             .document_mut(d)
             .ok_or_else(|| PyIndexError::new_err(format!("no document {d} in the stream")))
     }
 
+    fn snapshot_of(st: &State, d: usize) -> PyResult<Snapshot> {
+        let doc = st
+            .stream
+            .document(d)
+            .ok_or_else(|| PyIndexError::new_err(format!("no document {d} in the stream")))?;
+        Ok(Snapshot {
+            doc,
+            edits: st.edits,
+            nodes: st.nodes.get(&d).copied(),
+        })
+    }
+
+    fn snapshot(&self, py: Python<'_>, d: usize) -> PyResult<Snapshot> {
+        Self::snapshot_of(&*self.lock(py)?, d)
+    }
+
+    /// A snapshot with the line index of the same moment, built if this is the first position
+    /// asked for since the last edit.
+    fn positioned(&self, py: Python<'_>, d: usize) -> PyResult<(Snapshot, Arc<Lines>)> {
+        let mut st = self.lock(py)?;
+        let snap = Self::snapshot_of(&st, d)?;
+        let lines = match &st.lines {
+            Some(lines) => lines.clone(),
+            None => {
+                let text = st.stream.to_string();
+                let skip = text.len() - text.trim_start_matches('\u{feff}').len();
+                let index = LineIndex::new(&text[skip..]);
+                let lines = Arc::new((text, index));
+                st.lines = Some(lines.clone());
+                lines
+            }
+        };
+        Ok((snap, lines))
+    }
+
+    /// Keep a node count a read had to work out, unless the document was edited meanwhile.
+    fn remember(&self, py: Python<'_>, d: usize, snap: &Snapshot, counted: Option<usize>) {
+        if snap.nodes.is_none()
+            && let Some(total) = counted
+            && let Ok(mut st) = self.lock(py)
+            && st.edits == snap.edits
+        {
+            st.nodes.insert(d, total);
+        }
+    }
+
     /// The kind of the node at `toks` and, for a scalar (or any node when `whole`), its value.
     fn value_at<'py>(
+        &self,
         py: Python<'py>,
-        lim: Lim,
-        st: &mut State,
         d: usize,
         toks: &[Tok],
         whole: bool,
     ) -> PyResult<(&'static str, Option<Bound<'py, PyAny>>)> {
-        let cached = st.nodes.get(&d).copied();
-        let doc = Self::doc(st, d)?;
-        let n = walk(&doc, toks, true).map_err(|m| m.into_err(py))?;
+        let snap = self.snapshot(py, d)?;
+        let doc = &snap.doc;
+        let n = walk(doc, toks, true).map_err(|m| m.into_err(py))?;
         let kind = kind_name(n);
         if !whole && kind != "scalar" {
             return Ok((kind, None));
@@ -999,26 +1104,29 @@ impl Handle {
         let span = doc.span();
         let mut b = Builder::for_walk(
             py,
-            lim,
+            self.lim,
             span.start,
-            cached.unwrap_or(0),
+            snap.nodes.unwrap_or(0),
             span.end - span.start,
         );
         let mut w = Walk {
-            nodes: cached,
+            nodes: snap.nodes,
             ..Walk::default()
         };
-        let r = feed(&mut b, &mut w, n, lim.digits, &|| count_nodes(&doc));
+        let r = feed(&mut b, &mut w, n, self.lim.digits, &|| count_nodes(doc));
         let root = b.take_root();
         drop(b);
-        let counted = w.nodes;
-        if cached.is_none()
-            && let Some(total) = counted
-        {
-            st.nodes.insert(d, total);
-        }
+        self.remember(py, d, &snap, w.nodes);
         if let Err(f) = r {
-            let text = st.stream.to_string();
+            // The position is worked out in the text that was read; after an edit made
+            // meanwhile there is no such text to give it in.
+            let st = self.lock(py)?;
+            let text = if st.edits == snap.edits {
+                st.stream.to_string()
+            } else {
+                String::new()
+            };
+            drop(st);
             return Err(to_pyerr(py, &text, f, None));
         }
         Ok((kind, root))
@@ -1106,25 +1214,17 @@ fn kind_name(n: NodeRef<'_>) -> &'static str {
 impl Handle {
     /// The stream's bytes, in the encoding it was read in.
     fn emit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        guarded(py, || {
-            let bytes = {
-                let st = self.lock(py)?;
-                if st.text_is_bytes && !st.touched {
-                    // Untouched: the text is the source, copied once straight into the result.
-                    // A `bytes` object is not tracked by the collector, so making one cannot
-                    // run a finalizer while the lock is held.
-                    let src = st.stream.syntax().source().as_bytes();
-                    return PyBytes::new_with(py, src.len(), |out| {
-                        out.copy_from_slice(src);
-                        Ok(())
-                    });
-                }
-                st.written_bytes()
-            };
-            // Built with the lock released: allocating can run a finalizer, which must be
-            // able to use the document.
-            Ok(PyBytes::new(py, &bytes))
-        })
+        guarded(py, || Ok(self.current_bytes(py)?.0))
+    }
+
+    /// `emit`, with the count to hand back to `reload` after editing those bytes.
+    fn emit_counted<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyBytes>, u64)> {
+        guarded(py, || self.current_bytes(py))
+    }
+
+    /// Edits attempted so far.
+    fn edits(&self, py: Python<'_>) -> PyResult<u64> {
+        guarded(py, || Ok(self.lock(py)?.edits))
     }
 
     /// A test hook, not part of the backend interface (the pure backend has none): the stream's
@@ -1154,12 +1254,12 @@ impl Handle {
 
     /// `"mapping"`, `"sequence"` or `"scalar"` (aliases read as what they stand for).
     fn kind(&self, py: Python<'_>, d: usize, path: &Bound<'_, PyAny>) -> PyResult<&'static str> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            let doc = Self::doc(&mut st, d)?;
-            let n = walk(&doc, &toks, true).map_err(|m| m.into_err(py))?;
-            Ok(kind_name(n))
+            let toks = tokens(path)?;
+            self.locked(py, |st| {
+                let doc = Self::doc(st, d)?;
+                Ok(kind_name(walk(&doc, &toks, true)?))
+            })
         })
     }
 
@@ -1170,10 +1270,9 @@ impl Handle {
         d: usize,
         path: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            let (_, value) = Self::value_at(py, self.lim, &mut st, d, &toks, true)?;
+            let toks = tokens(path)?;
+            let (_, value) = self.value_at(py, d, &toks, true)?;
             Ok(value.unwrap_or_else(|| py.None().into_bound(py)))
         })
     }
@@ -1186,29 +1285,24 @@ impl Handle {
         d: usize,
         path: &Bound<'py, PyAny>,
     ) -> PyResult<(&'static str, Option<Bound<'py, PyAny>>)> {
-        let toks = tokens(path)?;
-        guarded(py, || {
-            let mut st = self.lock(py)?;
-            Self::value_at(py, self.lim, &mut st, d, &toks, false)
-        })
+        guarded(py, || self.value_at(py, d, &tokens(path)?, false))
     }
 
     /// Items of a sequence, entries of a mapping.
     fn length(&self, py: Python<'_>, d: usize, path: &Bound<'_, PyAny>) -> PyResult<usize> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            let doc = Self::doc(&mut st, d)?;
-            let n = walk(&doc, &toks, true)
-                .map_err(|m| m.into_err(py))?
-                .resolved();
-            if let Some(m) = n.as_mapping() {
-                Ok(m.len())
-            } else if let Some(s) = n.as_sequence() {
-                Ok(s.len())
-            } else {
-                Err(PyTypeError::new_err("a scalar has no length"))
-            }
+            let toks = tokens(path)?;
+            self.locked(py, |st| {
+                let doc = Self::doc(st, d)?;
+                let n = walk(&doc, &toks, true)?.resolved();
+                if let Some(m) = n.as_mapping() {
+                    Ok(m.len())
+                } else if let Some(s) = n.as_sequence() {
+                    Ok(s.len())
+                } else {
+                    Err(PyTypeError::new_err("a scalar has no length").into())
+                }
+            })
         })
     }
 
@@ -1219,12 +1313,11 @@ impl Handle {
         d: usize,
         path: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            let cached = st.nodes.get(&d).copied();
-            let doc = Self::doc(&mut st, d)?;
-            let n = walk(&doc, &toks, true)
+            let toks = tokens(path)?;
+            let snap = self.snapshot(py, d)?;
+            let doc = &snap.doc;
+            let n = walk(doc, &toks, true)
                 .map_err(|m| m.into_err(py))?
                 .resolved();
             let Some(m) = n.as_mapping() else {
@@ -1236,14 +1329,14 @@ impl Handle {
                 py,
                 self.lim,
                 span.start,
-                cached.unwrap_or(0),
+                snap.nodes.unwrap_or(0),
                 span.end - span.start,
             );
             let mut w = Walk {
-                nodes: cached,
+                nodes: snap.nodes,
                 ..Walk::default()
             };
-            let count = || count_nodes(&doc);
+            let count = || count_nodes(doc);
             for (k, _) in m.iter() {
                 if let Err(f) = feed(&mut b, &mut w, k, self.lim.digits, &count) {
                     return Err(Self::fail(py, f));
@@ -1258,13 +1351,8 @@ impl Handle {
                 }
                 out.append(key)?;
             }
-            let counted = w.nodes;
             drop(b);
-            if cached.is_none()
-                && let Some(total) = counted
-            {
-                st.nodes.insert(d, total);
-            }
+            self.remember(py, d, &snap, w.nodes);
             Ok(out)
         })
     }
@@ -1277,39 +1365,23 @@ impl Handle {
         d: usize,
         path: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            let (style, tag, anchor, comment, at) = {
-                let doc = Self::doc(&mut st, d)?;
-                let n = walk(&doc, &toks, true).map_err(|m| m.into_err(py))?;
-                let tag = match n.tag() {
-                    Ok(t) => t.map(|t| t.to_string()),
-                    Err(e) => return Err(Self::fail(py, engine_fail(&e))),
-                };
-                let comment = comment_of(&doc, n, toks.is_empty());
-                (
-                    style_name(n),
-                    tag,
-                    n.anchor().map(str::to_string),
-                    comment,
-                    n.span().start,
-                )
+            let toks = tokens(path)?;
+            let (snap, lines) = self.positioned(py, d)?;
+            crate::hook::collect_in_read(py)?;
+            let doc = &snap.doc;
+            let n = walk(doc, &toks, true).map_err(|m| m.into_err(py))?;
+            let tag = match n.tag() {
+                Ok(t) => t.map(|t| t.to_string()),
+                Err(e) => return Err(Self::fail(py, engine_fail(&e))),
             };
-            if st.lines.is_none() {
-                let text = st.stream.to_string();
-                let bare = text.trim_start_matches('\u{feff}').len();
-                let skip = text.len() - bare;
-                let index = LineIndex::new(&text[skip..]);
-                st.lines = Some((text, index));
-            }
-            let pos = st.lines.as_ref().and_then(|(text, index)| {
-                let skip = text.len() - text.trim_start_matches('\u{feff}').len();
-                let rel = at.saturating_sub(skip);
-                index
-                    .line_col(rel, ColumnUnit::Char)
-                    .map(|lc| (lc.line + 1, lc.column + 1))
-            });
+            let comment = comment_of(doc, n, toks.is_empty());
+            let (style, anchor) = (style_name(n), n.anchor());
+            let (text, index) = &*lines;
+            let skip = text.len() - text.trim_start_matches('\u{feff}').len();
+            let pos = index
+                .line_col(n.span().start.saturating_sub(skip), ColumnUnit::Char)
+                .map(|lc| (lc.line + 1, lc.column + 1));
             let (line, column) = pos.unzip();
             Ok((style, tag, anchor, comment, line, column)
                 .into_pyobject(py)?
@@ -1326,53 +1398,40 @@ impl Handle {
         d: usize,
         path: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            let (start, end, comment, block) = {
-                let doc = Self::doc(&mut st, d)?;
-                let n = walk_from_end(&doc, &toks, true, true).map_err(|m| m.into_err(py))?;
-                let span = n.span();
-                let leaf = last_leaf(n);
-                let block = matches!(
-                    leaf.as_scalar().map(|s| s.style()),
-                    Some(ScalarStyle::Literal | ScalarStyle::Folded)
-                )
-                .then(|| leaf.span().start);
-                (
-                    span.start,
-                    span.end,
-                    comment_of(&doc, n, toks.is_empty()),
-                    block,
-                )
-            };
-            if st.lines.is_none() {
-                let text = st.stream.to_string();
-                let bare = text.trim_start_matches('\u{feff}').len();
-                let skip = text.len() - bare;
-                let index = LineIndex::new(&text[skip..]);
-                st.lines = Some((text, index));
-            }
+            let toks = tokens(path)?;
+            let (snap, lines) = self.positioned(py, d)?;
+            crate::hook::collect_in_read(py)?;
+            let doc = &snap.doc;
+            let n = walk_from_end(doc, &toks, true, true).map_err(|m| m.into_err(py))?;
+            let span = n.span();
+            let (start, end) = (span.start, span.end);
+            let leaf = last_leaf(n);
+            let block = matches!(
+                leaf.as_scalar().map(|s| s.style()),
+                Some(ScalarStyle::Literal | ScalarStyle::Folded)
+            )
+            .then(|| leaf.span().start);
+            let comment = comment_of(doc, n, toks.is_empty());
+            let (text, index) = &*lines;
             // The span of a block scalar runs through its trailing lines; the node ends after
             // its last content character. A collection that ends with one ends where it does.
-            let end = st.lines.as_ref().map_or(end, |(text, _)| {
-                if let Some(at) = block.and_then(|s| block_indicator(text, s)) {
-                    return block_scalar_end(text, at);
+            let end = match block.and_then(|s| block_indicator(text, s)) {
+                Some(at) => block_scalar_end(text, at),
+                None => {
+                    let bytes = text.as_bytes();
+                    let mut e = end.min(bytes.len());
+                    while e > start && matches!(bytes[e - 1], b'\n' | b'\r') {
+                        e -= 1;
+                    }
+                    e
                 }
-                let bytes = text.as_bytes();
-                let mut e = end.min(bytes.len());
-                while e > start && matches!(bytes[e - 1], b'\n' | b'\r') {
-                    e -= 1;
-                }
-                e
-            });
+            };
+            let skip = text.len() - text.trim_start_matches('\u{feff}').len();
             let place = |at: usize| {
-                st.lines.as_ref().and_then(|(text, index)| {
-                    let skip = text.len() - text.trim_start_matches('\u{feff}').len();
-                    index
-                        .line_col(at.saturating_sub(skip), ColumnUnit::Char)
-                        .map(|lc| (lc.line + 1, lc.column + 1))
-                })
+                index
+                    .line_col(at.saturating_sub(skip), ColumnUnit::Char)
+                    .map(|lc| (lc.line + 1, lc.column + 1))
             };
             let (Some((line, column)), Some((end_line, end_column))) = (place(start), place(end))
             else {
@@ -1423,15 +1482,14 @@ impl Handle {
                 .ops()
                 .iter()
                 .any(|op| !matches!(op, PatchOp::Test { .. }));
-            let mut st = self.lock(py)?;
-            touch(&mut st);
-            st.stream
-                .apply_patch(d, &patch)
-                .map_err(|e| patch_pyerr(py, &e))?;
-            if writes {
-                changed(&mut st, true);
-            }
-            Ok(())
+            self.locked(py, |st| {
+                touch(st);
+                st.stream.apply_patch(d, &patch)?;
+                if writes {
+                    changed(st, true);
+                }
+                Ok(())
+            })
         })
     }
 
@@ -1439,13 +1497,12 @@ impl Handle {
     fn merge_patch(&self, py: Python<'_>, d: usize, patch: &Bound<'_, PyAny>) -> PyResult<()> {
         guarded(py, || {
             let patch = MergePatch::new(self.to_value(py, patch)?);
-            let mut st = self.lock(py)?;
-            touch(&mut st);
-            st.stream
-                .apply_merge_patch(d, &patch)
-                .map_err(|e| patch_pyerr(py, &e))?;
-            changed(&mut st, true);
-            Ok(())
+            self.locked(py, |st| {
+                touch(st);
+                st.stream.apply_merge_patch(d, &patch)?;
+                changed(st, true);
+                Ok(())
+            })
         })
     }
 
@@ -1476,11 +1533,10 @@ impl Handle {
                 ));
             };
             let parsed = oneyaml::Pointer::parse(text).map_err(|e| patch_pyerr(py, &e))?;
-            let mut st = self.lock(py)?;
-            let cached = st.nodes.get(&d).copied();
-            let doc = Self::doc(&mut st, d)?;
+            let snap = self.snapshot(py, d)?;
+            let doc = &snap.doc;
             let engine = doc.get_pointer_tokens(&parsed).map(|_| ());
-            let found = path_of(&doc, parsed.tokens());
+            let found = path_of(doc, parsed.tokens());
             match (engine, found) {
                 (Err(e), Err(miss)) if e.kind() == PatchErrorKind::Path => Err(miss.into_err(py)),
                 (Err(e), _) => Err(patch_pyerr(py, &e)),
@@ -1498,14 +1554,14 @@ impl Handle {
                         py,
                         self.lim,
                         span.start,
-                        cached.unwrap_or(0),
+                        snap.nodes.unwrap_or(0),
                         span.end - span.start,
                     );
                     let mut w = Walk {
-                        nodes: cached,
+                        nodes: snap.nodes,
                         ..Walk::default()
                     };
-                    let count = || count_nodes(&doc);
+                    let count = || count_nodes(doc);
                     for step in keys {
                         match step {
                             Step::Index(i) => out.append(i.to_string())?,
@@ -1525,13 +1581,8 @@ impl Handle {
                             }
                         }
                     }
-                    let counted = w.nodes;
                     drop(b);
-                    if cached.is_none()
-                        && let Some(total) = counted
-                    {
-                        st.nodes.insert(d, total);
-                    }
+                    self.remember(py, d, &snap, w.nodes);
                     Ok(out)
                 }
             }
@@ -1547,17 +1598,15 @@ impl Handle {
         path: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        let toks = tokens(path)?;
-        let v = self.to_value(py, value)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            touch(&mut st);
-            let structural = {
-                let mut doc = Self::doc(&mut st, d)?;
-                set_at(&mut doc, &toks, &v, py)?
-            };
-            changed(&mut st, structural);
-            Ok(structural)
+            let toks = tokens(path)?;
+            let v = self.to_value(py, value)?;
+            self.locked(py, |st| {
+                touch(st);
+                let structural = set_at(&mut Self::doc(st, d)?, &toks, &v)?;
+                changed(st, structural);
+                Ok(structural)
+            })
         })
     }
 
@@ -1571,86 +1620,160 @@ impl Handle {
         index: usize,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let toks = tokens(path)?;
-        let v = self.to_value(py, value)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            touch(&mut st);
-            let structural = {
-                let mut doc = Self::doc(&mut st, d)?;
-                let (id, len) = {
-                    let n = walk(&doc, &toks, false).map_err(|m| m.into_err(py))?;
-                    if n.kind() == NodeKind::Alias {
-                        return Err(Miss::ThroughAlias.into_err(py));
-                    }
-                    let Some(s) = n.as_sequence() else {
-                        return Err(PyTypeError::new_err("only a sequence takes insert"));
+            let toks = tokens(path)?;
+            let v = self.to_value(py, value)?;
+            self.locked(py, |st| {
+                touch(st);
+                let structural = {
+                    let mut doc = Self::doc(st, d)?;
+                    let (id, len) = {
+                        let n = walk(&doc, &toks, false)?;
+                        if n.kind() == NodeKind::Alias {
+                            return Err(Miss::ThroughAlias.into());
+                        }
+                        let Some(s) = n.as_sequence() else {
+                            return Err(PyTypeError::new_err("only a sequence takes insert").into());
+                        };
+                        (n.id(), s.len())
                     };
-                    (n.id(), s.len())
+                    // As `list.insert`: a position past the end appends.
+                    let shifts = index < len;
+                    doc.node_mut(id)?.insert_at(index.min(len), &v)?;
+                    shifts
                 };
-                // As `list.insert`: a position past the end appends.
-                let shifts = index < len;
-                let index = index.min(len);
-                let mut node = doc
-                    .node_mut(id)
-                    .map_err(|e| Self::fail(py, edit_fail(&e)))?;
-                node.insert_at(index, &v)
-                    .map_err(|e| Self::fail(py, edit_fail(&e)))?;
-                shifts
+                changed(st, structural);
+                Ok(())
+            })
+        })
+    }
+
+    /// Replace the stream by `data`, the bytes an edit made outside this handle turned them
+    /// into (the pure editor, for edits the engine does not make yet). `edits` is the count
+    /// `emit_counted` gave with the bytes that were edited: if the stream has been edited
+    /// since, nothing is replaced and the result is False. The new text is read under the
+    /// handle's limits; one over a limit raises and leaves the stream as it was.
+    fn reload(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyBytes>,
+        structural: bool,
+        edits: u64,
+    ) -> PyResult<bool> {
+        guarded(py, || {
+            let bytes = data.as_bytes().to_vec();
+            let settings = self.lim.settings();
+            let stream = py.detach(|| Stream::from_slice_with(&bytes, &settings));
+            self.locked(py, |st| {
+                if st.edits != edits {
+                    return Ok(false);
+                }
+                let stream = stream.map_err(|e| reread_fail(&e))?;
+                // Counted as an edit, so that a read still under way does not take what it
+                // worked out from the old text for the new one's.
+                touch(st);
+                st.stream = stream;
+                st.touched = false;
+                changed(st, structural);
+                Ok(true)
+            })
+        })
+    }
+
+    /// `(line, column, entries)` of the collection at `path`, 1-based; each entry is
+    /// `(key line, key column, line, column)`, the key's pair None in a sequence.
+    fn marks<'py>(
+        &self,
+        py: Python<'py>,
+        d: usize,
+        path: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        guarded(py, || {
+            let toks = tokens(path)?;
+            // Like the other reads, on a snapshot: the lock is not held while objects are built.
+            let (snap, lines) = self.positioned(py, d)?;
+            let (own, entries) = {
+                let n = walk(&snap.doc, &toks, true)
+                    .map_err(|m| m.into_err(py))?
+                    .resolved();
+                let entries: Vec<(Option<usize>, usize)> = if let Some(m) = n.as_mapping() {
+                    m.iter()
+                        .map(|(k, v)| (Some(k.resolved().span().start), v.resolved().span().start))
+                        .collect()
+                } else if let Some(s) = n.as_sequence() {
+                    s.iter()
+                        .map(|v| (None, v.resolved().span().start))
+                        .collect()
+                } else {
+                    return Err(PyTypeError::new_err("a scalar has no entries"));
+                };
+                (n.span().start, entries)
             };
-            changed(&mut st, structural);
-            Ok(())
+            let (text, index) = &*lines;
+            let skip = text.len() - text.trim_start_matches('\u{feff}').len();
+            let place = |at: usize| {
+                index
+                    .line_col(at.saturating_sub(skip), ColumnUnit::Char)
+                    .map(|lc| (lc.line + 1, lc.column + 1))
+            };
+            let out: Vec<_> = entries
+                .into_iter()
+                .map(|(k, v)| {
+                    let (kl, kc) = k.and_then(place).unzip();
+                    let (l, c) = place(v).unzip();
+                    (kl, kc, l, c)
+                })
+                .collect();
+            let (line, column) = place(own).unzip();
+            Ok((line, column, out).into_pyobject(py)?.into_any())
         })
     }
 
     /// Remove the node at `path` from its mapping or sequence.
     fn remove(&self, py: Python<'_>, d: usize, path: &Bound<'_, PyAny>) -> PyResult<()> {
-        let toks = tokens(path)?;
         guarded(py, || {
-            let mut st = self.lock(py)?;
-            touch(&mut st);
-            {
-                let mut doc = Self::doc(&mut st, d)?;
-                let Some((last, parents)) = toks.split_last() else {
-                    return Err(PyTypeError::new_err(
-                        "the root of a document cannot be removed",
-                    ));
-                };
-                let parent = walk(&doc, parents, false).map_err(|m| m.into_err(py))?;
-                if parent.kind() == NodeKind::Alias {
-                    return Err(Miss::ThroughAlias.into_err(py));
-                }
-                if parent.kind() == NodeKind::Mapping {
-                    let Some((_, value)) = find_entry(parent, last).map_err(|m| m.into_err(py))?
-                    else {
-                        return Err(Miss::Key(last.shown()).into_err(py));
+            let toks = tokens(path)?;
+            self.locked(py, |st| {
+                touch(st);
+                {
+                    let mut doc = Self::doc(st, d)?;
+                    let Some((last, parents)) = toks.split_last() else {
+                        return Err(PyTypeError::new_err(
+                            "the root of a document cannot be removed",
+                        )
+                        .into());
                     };
-                    // By the value's node: that works for every kind of key.
-                    let id = value.id();
-                    let _ = doc
-                        .remove_node(id)
-                        .map_err(|e| Self::fail(py, edit_fail(&e)))?;
-                } else if let Some(s) = parent.as_sequence() {
-                    let len = s.len();
-                    let Some(i) = seq_index(last) else {
-                        return Err(seq_miss(last, len).into_err(py));
-                    };
-                    if i >= len {
-                        return Err(Miss::Index(last.shown(), len).into_err(py));
+                    let parent = walk(&doc, parents, false)?;
+                    if parent.kind() == NodeKind::Alias {
+                        return Err(Miss::ThroughAlias.into());
                     }
-                    let id = s
-                        .get(i)
-                        .map(|n| n.id())
-                        .ok_or_else(|| Miss::Index(last.shown(), len).into_err(py))?;
-                    let _ = doc
-                        .remove_node(id)
-                        .map_err(|e| Self::fail(py, edit_fail(&e)))?;
-                } else {
-                    return Err(Miss::NotCollection(last.shown()).into_err(py));
+                    if parent.kind() == NodeKind::Mapping {
+                        let Some((_, value)) = find_entry(parent, last)? else {
+                            return Err(Miss::Key(last.shown()).into());
+                        };
+                        // By the value's node: that works for every kind of key.
+                        let id = value.id();
+                        let _ = doc.remove_node(id)?;
+                    } else if let Some(s) = parent.as_sequence() {
+                        let len = s.len();
+                        let Some(i) = seq_index(last) else {
+                            return Err(seq_miss(last, len).into());
+                        };
+                        if i >= len {
+                            return Err(Miss::Index(last.shown(), len).into());
+                        }
+                        let id = s
+                            .get(i)
+                            .map(|n| n.id())
+                            .ok_or_else(|| Miss::Index(last.shown(), len))?;
+                        let _ = doc.remove_node(id)?;
+                    } else {
+                        return Err(Miss::NotCollection(last.shown()).into());
+                    }
                 }
-            }
-            changed(&mut st, true);
-            Ok(())
+                changed(st, true);
+                Ok(())
+            })
         })
     }
 }
@@ -1708,6 +1831,7 @@ fn path_of<'d>(doc: &'d Document, tokens: &[String]) -> Result<Vec<Step<'d>>, Mi
 /// text once that may have moved on (an attempt that fails is covered too).
 fn touch(st: &mut State) {
     st.touched = true;
+    st.edits += 1;
 }
 
 fn changed(st: &mut State, structural: bool) {
@@ -1725,40 +1849,38 @@ fn is_collection(n: NodeRef<'_>) -> bool {
 }
 
 /// Returns whether the edit replaced a collection.
-fn set_at(doc: &mut DocumentMut<'_>, toks: &[Tok], v: &Value, py: Python<'_>) -> PyResult<bool> {
-    let efail = |e: EditError| Handle::fail(py, edit_fail(&e));
+fn set_at(doc: &mut DocumentMut<'_>, toks: &[Tok], v: &Value) -> Result<bool, Refusal> {
     let collection_value = matches!(v, Value::Mapping(_) | Value::Sequence(_));
     let Some((last, parents)) = toks.split_last() else {
         // The root.
         return match doc.root().map(|r| (r.id(), is_collection(r))) {
             Some((id, was)) => {
-                doc.node_mut(id).map_err(efail)?.set(v).map_err(efail)?;
+                doc.node_mut(id)?.set(v)?;
                 Ok(was || collection_value)
             }
             None => {
-                doc.set_root(v).map_err(efail)?;
+                doc.set_root(v)?;
                 Ok(false)
             }
         };
     };
-    let parent = walk(doc, parents, false).map_err(|m| m.into_err(py))?;
+    let parent = walk(doc, parents, false)?;
     let pid = parent.id();
     match parent.kind() {
         NodeKind::Mapping => {
-            let found = find_entry(parent, last).map_err(|m| m.into_err(py))?;
+            let found = find_entry(parent, last)?;
             match found {
                 Some((_, node)) => {
                     let (id, was) = (node.id(), is_collection(node));
-                    doc.node_mut(id).map_err(efail)?.set(v).map_err(efail)?;
+                    doc.node_mut(id)?.set(v)?;
                     Ok(was || collection_value)
                 }
                 None => {
-                    let mut p = doc.node_mut(pid).map_err(efail)?;
+                    let mut p = doc.node_mut(pid)?;
                     match last {
                         Tok::Text(s) => p.insert(s.as_str(), v),
                         other => p.insert(other.key_value(), v),
-                    }
-                    .map_err(efail)?;
+                    }?;
                     Ok(false)
                 }
             }
@@ -1766,22 +1888,19 @@ fn set_at(doc: &mut DocumentMut<'_>, toks: &[Tok], v: &Value, py: Python<'_>) ->
         NodeKind::Sequence => {
             let s = parent
                 .as_sequence()
-                .ok_or_else(|| Miss::Key(last.shown()).into_err(py))?;
+                .ok_or_else(|| Miss::Key(last.shown()))?;
             let len = s.len();
             let Some(i) = seq_index(last) else {
-                return Err(seq_miss(last, len).into_err(py));
+                return Err(seq_miss(last, len).into());
             };
             let Some(item) = s.get(i) else {
-                return Err(Miss::Index(last.shown(), len).into_err(py));
+                return Err(Miss::Index(last.shown(), len).into());
             };
             let was = is_collection(item);
-            doc.node_mut(pid)
-                .map_err(efail)?
-                .replace_at(i, v)
-                .map_err(efail)?;
+            doc.node_mut(pid)?.replace_at(i, v)?;
             Ok(was || collection_value)
         }
-        NodeKind::Alias => Err(Miss::ThroughAlias.into_err(py)),
-        _ => Err(Miss::NotCollection(last.shown()).into_err(py)),
+        NodeKind::Alias => Err(Miss::ThroughAlias.into()),
+        _ => Err(Miss::NotCollection(last.shown()).into()),
     }
 }

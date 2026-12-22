@@ -210,11 +210,11 @@ def load_with(
         events = native_events(data, limits)
         return build(Parsed(decode(data), events, args), multi, schema, hooks)
     except YAMLError:
-        # A load reports the first fault in reading order, which the pure parser knows (a
-        # duplicate key before a later syntax error, say); the native events stop at the
-        # syntax error, or build the whole document first. The pure verdict stands when it
-        # finds a fault, the native one if not. Nothing of the caller's runs in this check.
-        build(parse(data, limits, schema, multi), multi, schema)
+        # The pure parser stops at faults the native events pass over (an alias with no anchor)
+        # and reports what comes first in reading order. Its parse alone, which calls none of
+        # the caller's functions, has the verdict the pure backend would give; with no fault
+        # there, the one met above stands.
+        parse(data, limits, schema, multi)
         raise
 
 
@@ -379,7 +379,10 @@ def _build(  # noqa: C901
             elif k == DOC_START:
                 if docs and not multi:
                     raise Fail(
-                        "the stream holds more than one document; use loads_all", "other", e[1]
+                        "the stream holds more than one document; "
+                        "use loads_all (load_all for a file)",
+                        "other",
+                        e[1],
                     )
                 anchors = {}
                 info = {}
@@ -563,7 +566,7 @@ def _map_slow(ks, vs, e0, events, info, wide, strict=True):
                 raise Fail("the mapping has a duplicate key", "duplicate-key", where)
             raise Fail(
                 "two keys are different in YAML but equal in Python (1, 1.0 and true), "
-                "so they cannot share a dict",
+                "so they cannot share a dict; quote one of them to make it a string",
                 "other",
                 where,
             )

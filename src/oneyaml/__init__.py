@@ -2,6 +2,11 @@
 
 The native backend is used when its module imports, the pure one otherwise.
 Set ONEYAML_BACKEND to ``auto`` (default), ``native`` or ``pure`` to choose.
+
+``loads``/``dumps`` read and write values, ``parse`` gives a ``Document`` that edits YAML and
+keeps its comments and layout. For input you do not control, pass
+``limits=Limits.untrusted()``. To move existing code over, ``oneyaml.compat.pyyaml`` and
+``oneyaml.compat.ruamel`` follow the PyYAML and ruamel.yaml interfaces.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from ._document import (
 )
 from ._errors import LimitError, ParseError, PatchError, YAMLError
 from ._limits import Limits
+from ._styles import Block, DoubleQuoted, Flow, Folded, Literal, Plain, SingleQuoted
 from ._types import FrozenMapping, Tagged
 
 try:
@@ -33,7 +39,14 @@ except _PackageNotFoundError:  # running from a source tree that is not installe
     __version__ = "0+unknown"
 
 __all__ = [
+    "Block",
     "Document",
+    "DoubleQuoted",
+    "Flow",
+    "Folded",
+    "Literal",
+    "Plain",
+    "SingleQuoted",
     "Location",
     "MappingView",
     "Position",

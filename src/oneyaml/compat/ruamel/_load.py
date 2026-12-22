@@ -259,6 +259,7 @@ def bind(plain: Any, src: _Source, d: int) -> Any:
                     c = made.get(id(v))
                     if c is None:
                         c = shell(v)
+                        c._at = (new, k)
                         stack.append((v, c))
                     dict.__setitem__(new, k, c)
         else:
@@ -268,6 +269,7 @@ def bind(plain: Any, src: _Source, d: int) -> Any:
                     c = made.get(id(v))
                     if c is None:
                         c = shell(v)
+                        c._at = (new, i)
                         stack.append((v, c))
                     list.__setitem__(new, i, c)
     return root

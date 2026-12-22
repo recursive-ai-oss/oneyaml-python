@@ -123,3 +123,38 @@ def test_a_load_names_its_file(api, tmp_path):
     with pytest.raises(YAMLError) as info2:
         api.loads(path.read_text())
     assert info2.value.source is None
+
+
+@pytest.mark.parametrize(
+    "text,options",
+    [
+        # A repeated key further on than the call: the function's error comes first.
+        ("a: !y x\nb: 1\nb: 2\n", "tags"),
+        ("a: 1.5\nb: 1\nb: 2\n", "parse_float"),
+        ("a: !y x\nc: 1\nb: !!int z\n", "tags"),
+        # A tagged key: the values are built another way, with the same outcome.
+        ("? !y k\n: 1\nb: 1\nb: 2\n", "tags"),
+    ],
+)
+def test_a_yaml_error_of_the_callers_function_is_the_one_reported(api, text, options):
+    # A function may read YAML itself, and fail with this library's own error.
+    mine = YAMLError("from the function", category="other")
+    calls = []
+
+    def fail(value):
+        calls.append(value)
+        raise mine
+
+    kw = {"tags": {"!y": fail}} if options == "tags" else {"parse_float": fail}
+    with pytest.raises(YAMLError) as info:
+        api.loads(text, **kw)
+    assert info.value is mine
+    assert len(calls) == 1
+
+
+def test_a_fault_of_the_document_after_a_call_calls_nothing_again(api):
+    calls = []
+    with pytest.raises(YAMLError) as info:
+        api.loads("a: !y x\nb: 1\nb: 2\n", tags={"!y": calls.append})
+    assert (info.value.category, info.value.line) == ("duplicate-key", 3)
+    assert calls == ["x"]

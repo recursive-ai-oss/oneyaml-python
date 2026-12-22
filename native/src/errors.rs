@@ -58,7 +58,7 @@ impl Fail {
     }
 }
 
-/// The kit's category for an engine diagnostic.
+/// The error category of an engine diagnostic.
 pub fn category_of(d: &Diagnostic) -> &'static str {
     let c = d.code;
     if c == code::DUPLICATE_KEY {

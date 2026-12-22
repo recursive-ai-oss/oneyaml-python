@@ -10,15 +10,24 @@ of quietly addressing whatever is there now.
 
 from __future__ import annotations
 
+import enum
+import re
 import sys
 import threading
-from collections.abc import Iterable, Iterator, MutableMapping, MutableSequence, Sequence
+from collections.abc import (
+    Callable,
+    Iterable,
+    Iterator,
+    MutableMapping,
+    MutableSequence,
+    Sequence,
+)
 from typing import IO, Any, NamedTuple
 
-from . import _api
+from . import _api, _styles
 from ._errors import PatchError, YAMLError
 from ._limits import Limits
-from ._types import FrozenMapping
+from ._types import FrozenMapping, Tagged
 
 __all__ = [
     "Document",
@@ -106,10 +115,11 @@ class _Core:
     taken, and stops at the first path nothing was ever recorded under.
     """
 
-    __slots__ = ("books", "floor", "h", "lock", "nbooks", "tick")
+    __slots__ = ("books", "floor", "h", "limits", "lock", "nbooks", "tick")
 
-    def __init__(self, handle: Any) -> None:
+    def __init__(self, handle: Any, limits: Limits) -> None:
         self.h = handle
+        self.limits = limits
         # Held across "is this view still good?" + the backend call + the note of an edit, so
         # that another thread's insert cannot slip in between and move the item under a view.
         # No user code ever runs under it: values are converted before it is taken.
@@ -183,9 +193,116 @@ class _Core:
         return False
 
 
+# ---- edits the native engine does not make yet ------------------------------------------------
+
+
+def _prepared(core: _Core, value: Any, pure: bool = False) -> Any:
+    """``value`` as an edit takes it, converted before the stream lock is taken: reading it may
+    run any code of the caller's (a lazy sequence, say), which must never run while another
+    thread waits for that lock. ``pure``: the edit is made by the pure editor whatever the
+    value holds."""
+    if type(value) in _PLAIN:
+        return value  # a plain scalar runs no code of the caller's to read
+    if isinstance(value, _Node):
+        value = value.to_python()
+    if not (pure and hasattr(core.h, "reload")):
+        try:
+            return core.h.prepare(value)
+        except TypeError as exc:
+            if not _styles.refused_wrapper(exc):
+                raise
+    # The native engine takes no style hints: such a value goes through the pure editor.
+    from ._pure._prepare import prepare
+
+    return prepare(value, core.limits)
+
+
+def _write(core: _Core, op: str, value: Any, edit: Callable[[Any], Any]) -> Any:
+    """Make the edit ``edit(handle)``, the handle operation ``op`` with ``value``; call it with
+    the stream lock held. ``edit`` finds its place in the document itself, since it may be run
+    again.
+
+    This and :func:`_through_pure` are where an edit the native engine does not make yet (a
+    value with style hints, a mapping entry at a position, a comment) is made by the pure
+    editor, so that both backends write the same bytes. An engine call replaces this route
+    operation by operation."""
+    # Only the pure ``Prepared`` has ``hinted``.
+    if op in ("insert_entry", "set_comment") or hasattr(value, "hinted"):
+        return _through_pure(core, edit)
+    return edit(core.h)
+
+
+# How often an edit made outside the native handle is tried again because the document was
+# edited under it. Each new try needs another such edit, so only code that edits the document
+# every time it runs gets this far.
+_TRIES = 8
+
+
+def _through_pure(core: _Core, edit: Callable[[Any], Any]) -> Any:
+    """Run ``edit`` on a pure handle of the stream; call it with the stream lock held.
+
+    With the native backend the stream's bytes are read by the pure editor, edited, and read
+    back into the native handle; nothing changes when ``edit`` raises, or when the result is
+    over one of the document's limits.
+
+    The stream lock lets its own thread in again, so code that happens to run meanwhile (a
+    finalizer, a signal handler) can edit the document. The handle then refuses the result,
+    which was made from the older text, and the edit is made again from the new one."""
+    h = core.h
+    if not hasattr(h, "reload"):  # only the native handle can, and needs to
+        return edit(h)
+    from ._pure._handle import parse
+
+    for _ in range(_TRIES):
+        data, edits = h.emit_counted()
+        twin = parse(data, Limits.none())
+        twin._p.limits = core.limits
+        try:
+            result = edit(twin)
+        except Exception:
+            if h.edits() == edits:
+                raise
+            continue  # the text it was refused for is gone
+        # A patch may follow, which tells by the version whether views are stale.
+        if h.reload(twin.emit(), bool(twin.version()), edits):
+            return result
+    raise YAMLError(
+        f"the document was edited during each of {_TRIES} tries to make this edit, "
+        "which was not made"
+    )
+
+
+def _comment_text(value: Any, what: str) -> str:
+    """One line of comment without its ``#``."""
+    if not isinstance(value, str):
+        raise TypeError(f"{what} must be a str or None, not {type(value).__name__}")
+    value = str.__add__(value, "").rstrip(" \t")
+    if not _COMMENT_CHARS(value):
+        raise ValueError(f"{what} holds a character a comment cannot hold")
+    marked = value.lstrip(" \t")
+    if marked.startswith("#"):
+        value = marked[1:].removeprefix(" ")
+    return value
+
+
+_COMMENT_CHARS = re.compile(
+    "[\t -~\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\U00010000-\U0010ffff]*"
+).fullmatch
+
+
+class _Unchanged(enum.Enum):
+    UNCHANGED = "unchanged"
+
+    def __repr__(self) -> str:
+        return self.value
+
+
+_UNCHANGED = _Unchanged.UNCHANGED
+
+
 def _token(key: Any) -> Any:
     """The path token for a mapping key: text as it is, other scalars as themselves."""
-    if isinstance(key, (str, int, float, tuple, FrozenMapping)) or key is None:
+    if isinstance(key, (str, int, float, tuple, FrozenMapping, Tagged)) or key is None:
         return key
     raise TypeError(f"{type(key).__name__} cannot be a YAML mapping key here")
 
@@ -213,14 +330,19 @@ class _Node:
     def _kind(self) -> str:
         raise NotImplementedError
 
-    def _view(self, path: tuple) -> Any:
-        """The value at ``path``: plain data for a scalar, a view for a collection."""
+    def _view(self, path: tuple, tick: int) -> Any:
+        """The value at ``path``: plain data for a scalar, a view for a collection.
+
+        ``tick`` is the books' tick from before ``path`` was worked out: a view is as old as
+        that, so an edit made while the backend was reading leaves it stale."""
         # One call: the kind, and the value too when it is a scalar.
         kind, value = self._core.h.read(self._d, path)
         if kind == "scalar":
             return value
         cls = MappingView if kind == "mapping" else SequenceView
-        return cls(self._core, self._d, path)
+        view = cls(self._core, self._d, path)
+        view._tick = tick
+        return view
 
     def _length(self, h: Any) -> int:
         return h.length(self._d, list(self._path))
@@ -255,28 +377,62 @@ class _Node:
                 raise TypeError("only a sequence can be sliced")
             return [self[i] for i in range(*key.indices(len(self)))]
         with self._core.lock:
+            tick = self._core.tick
             path = self._keyed(key)[1]
-            return self._view(path)
+            return self._view(path, tick)
 
     def __setitem__(self, key: Any, value: Any) -> None:
         if isinstance(key, slice):
             raise TypeError("slice assignment is not supported")
-        value = self._prepared(value)
+        value = _prepared(self._core, value)
         with self._core.lock:
-            _, path, h = self._keyed(key)
+            path: tuple = ()
+
+            def edit(h: Any) -> bool:
+                nonlocal path
+                path = self._keyed(key)[1]
+                return h.set(self._d, path, value)
+
             # True when the edit could move or replace a collection, which strands views.
-            if h.set(self._d, path, value):
+            if _write(self._core, "set", value, edit):
                 self._core.record(self._d, path)
 
-    def _prepared(self, value: Any) -> Any:
-        """The value as the backend wants it, converted before the stream lock is taken: reading
-        it may run any code of the caller's (a lazy sequence, say), which must never run while
-        another thread waits for that lock."""
-        if type(value) in _PLAIN:
-            return value  # a plain scalar runs no code of the caller's to read
-        if isinstance(value, _Node):
-            value = value.to_python()
-        return self._core.h.prepare(value)
+    def set_comment(
+        self,
+        key: Any,
+        *,
+        eol: str | None | _Unchanged = _UNCHANGED,
+        above: str | None | _Unchanged = _UNCHANGED,
+    ) -> None:
+        """Write the comments of the entry ``key`` (an index in a sequence).
+
+        ``eol`` is the comment at the end of the entry's line and ``above`` the comment lines
+        over it, one line of text for each line of ``above``. A string replaces what is there,
+        None removes it, and an argument not given leaves it as it is. The ``#`` may be written
+        or left out, so what ``.comment`` reads can be passed back.
+
+        A comment that has no place (after an entry that shares its line with what follows, or
+        above one that does not start its line) is a :class:`YAMLError` and nothing changes."""
+        if isinstance(key, slice):
+            raise TypeError("a comment belongs to one entry, not to a slice")
+        changes: dict[str, Any] = {}
+        if above is not _UNCHANGED:
+            lines = [] if above is None else above
+            if isinstance(lines, str):
+                lines = lines.removesuffix("\n").split("\n")
+            elif lines:
+                raise TypeError(f"above must be a str or None, not {type(above).__name__}")
+            changes["above"] = [_comment_text(line, "above") for line in lines]
+        if eol is not _UNCHANGED:
+            changes["eol"] = None if eol is None else _comment_text(eol, "eol")
+        if not changes:
+            raise TypeError("set_comment needs eol= or above=")
+        with self._core.lock:
+
+            def edit(h: Any) -> None:
+                h.set_comment(self._d, list(self._keyed(key)[1]), changes)
+
+            _write(self._core, "set_comment", changes, edit)
 
     def __delitem__(self, key: Any) -> None:
         if isinstance(key, slice):
@@ -308,9 +464,10 @@ class _Node:
         # ends the loop, as a list would.
         for i in range(count):
             with self._core.lock:
+                tick = self._core.tick
                 self._h()
                 try:
-                    item = self._view((*self._path, str(i)))
+                    item = self._view((*self._path, str(i)), tick)
                 except IndexError:
                     return
             yield item
@@ -413,6 +570,25 @@ class MappingView(_Node, MutableMapping):
             for key in self._h().keys(self._d, list(self._path)):
                 del self[key]
 
+    def insert(self, index: int, key: Any, value: Any) -> None:
+        """Add ``key: value`` before the entry at position ``index``, counted as
+        ``list.insert`` counts: negative from the end, past the end appends. A key the mapping
+        already has is a :class:`YAMLError` (``duplicate-key``); nothing moves."""
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise TypeError(f"a position must be an integer, not {type(index).__name__}")
+        key = _token(key)
+        value = _prepared(self._core, value, pure=True)
+        with self._core.lock:
+
+            def edit(h: Any) -> None:
+                at = index
+                current = self._h()
+                if at < 0:
+                    at = max(0, at + self._length(current))
+                h.insert_entry(self._d, list(self._path), min(at, sys.maxsize), key, value)
+
+            _write(self._core, "insert_entry", value, edit)
+
     def popitem(self) -> tuple[Any, Any]:
         with self._core.lock:
             keys = self._h().keys(self._d, list(self._path))
@@ -447,27 +623,39 @@ class SequenceView(_Node, MutableSequence):
         return _Node.__eq__(self, other)
 
     def insert(self, index: int, value: Any) -> None:
-        value = self._prepared(value)
+        value = _prepared(self._core, value)
         with self._core.lock:
-            h = self._h()
-            if index < 0:
-                index = max(0, index + self._length(h))
-            index = min(index, sys.maxsize)
-            h.insert(self._d, list(self._path), index, value)
-            # The items from `index` on moved, unless this went past the end (views cannot be
+            at = 0
+
+            def edit(h: Any) -> None:
+                nonlocal at
+                at = index
+                current = self._h()
+                if at < 0:
+                    at = max(0, at + self._length(current))
+                at = min(at, sys.maxsize)
+                h.insert(self._d, list(self._path), at, value)
+
+            _write(self._core, "insert", value, edit)
+            # The items from `at` on moved, unless this went past the end (views cannot be
             # there).
-            self._core.record(self._d, self._path, index)
+            self._core.record(self._d, self._path, at)
 
     def append(self, value: Any) -> None:
         # One call into the backend: the length is not read first, so two threads appending
         # never choose the same place.
-        value = self._prepared(value)
+        value = _prepared(self._core, value)
         with self._core.lock:
-            self._h().insert(self._d, list(self._path), sys.maxsize, value)
+
+            def edit(h: Any) -> None:
+                self._h()
+                h.insert(self._d, list(self._path), sys.maxsize, value)
+
+            _write(self._core, "insert", value, edit)
 
 
 _MAPPING_API = frozenset(
-    {"clear", "get", "items", "keys", "pop", "popitem", "setdefault", "update", "values"}
+    {"clear", "get", "insert", "items", "keys", "pop", "popitem", "setdefault", "update", "values"}
 )
 _SEQUENCE_API = frozenset(
     {
@@ -597,8 +785,9 @@ class Document(_Node):
             # text make it ambiguous, which is refused rather than answered with one of them.
             # What it finds is addressed by the keys' own values, so a view of it is stale when
             # exactly that key goes.
+            tick = self._core.tick
             path = self._core.h.resolve(d, pointer)
-            return node._view(tuple(path))
+            return node._view(tuple(path), tick)
 
     def locate(self, path: str | Sequence[Any], *, document: int | None = None) -> Location:
         """Where the node at ``path`` is in the text, scalars included.
@@ -661,7 +850,13 @@ class Document(_Node):
             patch = patch.to_python()
         core = self._core
         if not isinstance(patch, str):
-            patch = core.h.prepare(patch)
+            plain = type(patch) in _PLAIN
+            patch = core.h.prepare(patch) if plain else _prepared(core, patch)
+            if hasattr(patch, "hinted") and hasattr(core.h, "reload"):
+                # A patch writes values its own way, so the hints are dropped.
+                from ._pure._prepare import restyle
+
+                patch = core.h.prepare(restyle(patch.value, True))
         with core.lock:
             before = core.h.version()
             getattr(core.h, how)(min(d, sys.maxsize), patch)
@@ -720,4 +915,4 @@ def parse(data: str | bytes, *, limits: Limits | None = None) -> Document:
     make = getattr(impl, "parse", None)
     if make is None:
         raise NotImplementedError("the active backend has no lossless documents yet")
-    return Document(_Core(make(data, limits)), 0, ())
+    return Document(_Core(make(data, limits), limits), 0, ())

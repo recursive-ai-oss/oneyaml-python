@@ -17,6 +17,7 @@ mod input;
 mod keyhash;
 mod limits;
 mod ops;
+mod options;
 mod pydump;
 mod pyevents;
 mod pyvalue;
@@ -61,6 +62,26 @@ fn load<'py>(
         }
     };
     guarded(py, || reader::load(py, data, limits, multi, mode))
+}
+
+/// A Core load with `merge_keys=`, `parse_float=` or `tags=`: `(value,)`; None, before any
+/// function has been called, when the caller has to build from the events; or an exception
+/// this library found, not yet raised (see `options`).
+#[pyfunction]
+fn load_options<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    limits: &Bound<'py, PyAny>,
+    multi: bool,
+    merge_keys: bool,
+    parse_float: Option<Bound<'py, PyAny>>,
+    tags: Option<Bound<'py, pyo3::types::PyDict>>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let hooks =
+        (parse_float.is_some() || tags.is_some()).then_some(reader::Hooks { parse_float, tags });
+    guarded(py, || {
+        options::load(py, data, limits, multi, merge_keys, hooks)
+    })
 }
 
 /// Tell the loader which `Limits` object holds the defaults, so that a load with it need not
@@ -181,6 +202,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ENGINE_VERSION", env!("ONEYAML_ENGINE_VERSION"))?;
     m.add_function(wrap_pyfunction!(probe, m)?)?;
     m.add_function(wrap_pyfunction!(load, m)?)?;
+    m.add_function(wrap_pyfunction!(load_options, m)?)?;
     m.add_function(wrap_pyfunction!(_use_default_limits, m)?)?;
     m.add_function(wrap_pyfunction!(dump, m)?)?;
     m.add_function(wrap_pyfunction!(pyyaml_body, m)?)?;

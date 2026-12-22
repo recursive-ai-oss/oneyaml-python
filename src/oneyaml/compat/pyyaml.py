@@ -175,8 +175,9 @@ __all__ = [
 
 # The PyYAML release whose documented behaviour this follows.
 __version__ = "6.0.3"
-# The C-named loaders exist (they are the same loaders), so code that picks them can.
-__with_libyaml__ = True
+# True when the native backend is in use. The C-named loaders and dumpers exist either way (they
+# are the same classes as the plain ones), so code that picks them works on both.
+__with_libyaml__ = _api._impl.BACKEND == "native"
 
 
 # ---- errors ------------------------------------------------------------------------------------

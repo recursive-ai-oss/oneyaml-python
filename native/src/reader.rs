@@ -76,6 +76,9 @@ struct Frame<'py, 's> {
     body: Body<'py>,
     /// Inside a mapping key: everything built here is immutable and hashable.
     key_mode: bool,
+    /// An anchored collection that is part of a key: built as a list or dict, which is what an
+    /// alias to it outside a key stands for, and frozen as it takes its place in the key.
+    freeze: bool,
     /// Height of the tallest child so far.
     tallest: u32,
     tag: Option<Cow<'s, str>>,
@@ -99,10 +102,33 @@ enum Hole<'py> {
     Entry(Bound<'py, PyDict>, Bound<'py, PyAny>, Bound<'py, PyList>),
 }
 
+/// The functions a caller's `parse_float=` and `tags=` options name.
+pub struct Hooks<'py> {
+    pub parse_float: Option<Bound<'py, PyAny>>,
+    pub tags: Option<Bound<'py, PyDict>>,
+}
+
+impl<'py> Hooks<'py> {
+    fn tag(&self, tag: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
+        match &self.tags {
+            Some(tags) => tags.get_item(tag),
+            None => Ok(None),
+        }
+    }
+}
+
 pub struct Builder<'py, 's> {
     py: Python<'py>,
     lim: Lim,
     mode: Mode,
+    /// A load through `load_options`.
+    options: bool,
+    /// The `merge_keys=` option of the Core schema.
+    merge_keys: bool,
+    hooks: Option<Box<Hooks<'py>>>,
+    /// With hooks, a repeated key is reported when its mapping closes (by the depth of the
+    /// mapping), so that the functions called are the same ones the pure backend calls first.
+    late: Vec<(usize, Fail)>,
     multi: bool,
     /// The key object that stands for a `<<` until its value arrives.
     merge_marker: Option<Bound<'py, PyAny>>,
@@ -237,6 +263,10 @@ impl<'py, 's> Builder<'py, 's> {
             py,
             lim,
             mode,
+            options: false,
+            merge_keys: false,
+            hooks: None,
+            late: Vec::new(),
             merge_marker: None,
             pending_merges: Vec::new(),
             multi,
@@ -274,6 +304,32 @@ impl<'py, 's> Builder<'py, 's> {
         Self::new(py, lim, multi, Mode::Yaml11)
     }
 
+    /// A builder for a load with `merge_keys=`, `parse_float=` or `tags=`.
+    pub fn with_options(
+        py: Python<'py>,
+        lim: Lim,
+        multi: bool,
+        merge_keys: bool,
+        hooks: Option<Hooks<'py>>,
+    ) -> Self {
+        let mut b = Self::new(py, lim, multi, Mode::Core);
+        b.options = true;
+        b.merge_keys = merge_keys;
+        b.hooks = hooks.map(Box::new);
+        b
+    }
+
+    /// How the events of this load are to be translated.
+    pub fn conv(&self) -> Conv {
+        Conv {
+            cap: self.lim.digits,
+            mode: self.mode,
+            options: self.options,
+            merge: self.merge_keys,
+            float_text: self.hooks.as_ref().is_some_and(|h| h.parse_float.is_some()),
+        }
+    }
+
     /// Whether any node has been left to a constructor so far.
     pub fn has_holes(&self) -> bool {
         !self.holes.is_empty()
@@ -286,7 +342,7 @@ impl<'py, 's> Builder<'py, 's> {
         let hole = match self.stack.last() {
             None => Hole::Root(events.clone()),
             Some(f) => {
-                if f.key_mode {
+                if self.key_depth > 0 {
                     return Ok(false);
                 }
                 if let Some(marker) = &self.merge_marker {
@@ -374,7 +430,7 @@ impl<'py, 's> Builder<'py, 's> {
                 if !self.multi && self.documents > 0 {
                     return Err(Fail::new(
                         "other",
-                        "the stream holds more than one document; use loads_all",
+                        "the stream holds more than one document; use loads_all (load_all for a file)",
                         at,
                     ));
                 }
@@ -464,6 +520,16 @@ impl<'py, 's> Builder<'py, 's> {
                 (nan.clone(), 0)
             }
             Op::Float(f, _) => (PyFloat::new(py, f).into_any(), 0),
+            // Base 0: the text of a float for `parse_float`.
+            Op::Num(text, 0, _) => {
+                let Some(make) = self.hooks.as_ref().and_then(|h| h.parse_float.as_ref()) else {
+                    return Err(Fail::new("other", "unexpected node", self.doc_start));
+                };
+                (make.call1((&*text,))?, 0)
+            }
+            // Base 1: a float out of range (see `ops`). Only loads that call no function get
+            // here with one.
+            Op::Num(_, 1, _) => return Err(Fail::Fallback),
             Op::Num(text, base, _) => {
                 let n = text.len();
                 (self.big_int(&text, base)?, n)
@@ -472,6 +538,8 @@ impl<'py, 's> Builder<'py, 's> {
                 let n = b.len();
                 (PyBytes::new(py, &b).into_any(), n)
             }
+            // An anchored or tagged scalar that failed to resolve (over the digit limit, say).
+            Op::Fail(f) => return Err(Fail::new(f.category, f.message, f.at)),
             _ => return Err(Fail::new("other", "unexpected node", self.doc_start)),
         })
     }
@@ -511,6 +579,11 @@ impl<'py, 's> Builder<'py, 's> {
     fn tagged(&self, tag: &str, obj: Bound<'py, PyAny>, at: usize) -> R<Bound<'py, PyAny>> {
         let py = self.py;
         if self.mode == Mode::Core {
+            if let Some(hooks) = &self.hooks
+                && let Some(make) = hooks.tag(tag)?
+            {
+                return Ok(make.call1((obj,))?);
+            }
             return Ok(classes::tagged(py)?.call1((tag, obj))?);
         }
         let cap = (self.lim.digits != usize::MAX).then_some(self.lim.digits);
@@ -605,9 +678,11 @@ impl<'py, 's> Builder<'py, 's> {
             Some(p) => (p.anchor, p.custom),
             None => (None, None),
         };
-        let key_mode = self.at_key();
+        let in_key = self.at_key();
+        let freeze = in_key && anchor.is_some();
+        let key_mode = in_key && !freeze;
         let py = self.py;
-        if key_mode {
+        if in_key {
             if self.key_depth == 0 {
                 self.key_start = at;
             }
@@ -634,6 +709,7 @@ impl<'py, 's> Builder<'py, 's> {
         self.stack.push(Frame {
             body,
             key_mode,
+            freeze,
             tallest: 0,
             tag,
             start: at,
@@ -670,6 +746,16 @@ impl<'py, 's> Builder<'py, 's> {
                         .pop()
                         .map(|(_, v)| v)
                         .unwrap_or_default();
+                    // In YAML 1.2 `<<` is a key like any other, so it appears once. The first
+                    // one's value is looked at first, as the pure backend does.
+                    if self.mode == Mode::Core && sources.len() > 1 {
+                        merge_sources(&sources[..1])?;
+                        return Err(Fail::new(
+                            "duplicate-key",
+                            "the mapping has a duplicate key",
+                            sources[1].1,
+                        ));
+                    }
                     // Merged entries first, then the mapping's own: its keys keep the merged
                     // keys' places and replace their values.
                     let merged = PyDict::new(py);
@@ -681,6 +767,11 @@ impl<'py, 's> Builder<'py, 's> {
                 } else {
                     dict
                 };
+                if matches!(self.late.last(), Some((d, _)) if *d == depth)
+                    && let Some((_, fail)) = self.late.pop()
+                {
+                    return Err(fail);
+                }
                 if f.key_mode {
                     classes::frozen_mapping(py)?.call1((dict,))?
                 } else {
@@ -691,7 +782,7 @@ impl<'py, 's> Builder<'py, 's> {
         if let Some(t) = &f.tag {
             obj = self.tagged(t, obj, f.start)?;
         }
-        if f.key_mode {
+        if f.key_mode || f.freeze {
             self.key_depth -= 1;
         }
         let height = f.tallest.saturating_add(1);
@@ -704,6 +795,12 @@ impl<'py, 's> Builder<'py, 's> {
                 nodes,
                 bytes: f.bytes,
             });
+        }
+        if f.freeze {
+            if self.key_depth.saturating_add(height as usize) > KEY_DEPTH {
+                return Err(key_too_deep(self.key_start));
+            }
+            obj = self.freeze(obj, f.start)?;
         }
         self.place(obj, height, f.start, nodes, f.bytes)
     }
@@ -819,6 +916,8 @@ impl<'py, 's> Builder<'py, 's> {
             mode,
             root,
             py,
+            hooks,
+            late,
             ..
         } = self;
         let Some(f) = stack.last_mut() else {
@@ -861,7 +960,14 @@ impl<'py, 's> Builder<'py, 's> {
                     }
                     // A repeated key is an error in YAML 1.2; the compat modes keep the last.
                     if dict.len() == before && *mode == Mode::Core {
-                        return Err(collision(dict, &k, kat));
+                        let fail = collision(dict, &k, kat);
+                        if hooks.is_none() {
+                            return Err(fail);
+                        }
+                        let depth = stack.len();
+                        if !matches!(late.last(), Some((d, _)) if *d == depth) {
+                            late.push((depth, fail));
+                        }
                     }
                 }
             },
@@ -937,7 +1043,7 @@ fn collision(dict: &Bound<'_, PyDict>, k: &Bound<'_, PyAny>, at: usize) -> Fail 
             return Fail::new(
                 "other",
                 "two keys are different in YAML but equal in Python (1, 1.0 and true), \
-                 so they cannot share a dict",
+                 so they cannot share a dict; quote one of them to make it a string",
                 at,
             );
         }
@@ -1008,17 +1114,13 @@ fn run_single<'py, 's>(
 /// runs on a second thread and turns its events into ops on a third, while this one builds
 /// objects from the ops already made: the three stages overlap. If the OS will not start the
 /// threads, the input is read on this one.
-fn run<'py, 's>(
+pub(crate) fn run<'py, 's>(
     py: Python<'py>,
     text: &'s str,
-    lim: Lim,
     settings: &Settings,
     builder: &mut Builder<'py, 's>,
 ) -> R<()> {
-    let cap = Conv {
-        cap: lim.digits,
-        mode: builder.mode,
-    };
+    let cap = builder.conv();
     if text.len() < PIPELINE_MIN {
         // No batches: for a small input they would cost more than the work they hand over.
         return run_single(py, text, cap, settings, builder);
@@ -1095,7 +1197,7 @@ pub fn load<'py>(
     with_text(py, data, lim.input, |text| {
         let settings = lim.settings();
         let mut builder = Builder::new(py, lim, multi, mode);
-        if let Err(f) = run(py, text, lim, &settings, &mut builder) {
+        if let Err(f) = run(py, text, &settings, &mut builder) {
             return Err(to_pyerr(py, text, f, None));
         }
         builder.finish()

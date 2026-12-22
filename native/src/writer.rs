@@ -945,6 +945,23 @@ fn lone_surrogate() -> PyErr {
     PyValueError::new_err("a string holds a lone surrogate, which YAML cannot represent")
 }
 
+/// Whether the text after a `%` makes an escape that a reader keeps as written (`%` itself and
+/// bytes above ASCII): a tag that holds one is written with it, so that it reads back the same.
+fn kept_escape(rest: &[u8]) -> bool {
+    matches!(rest, [b'2', b'5', ..])
+        || matches!(rest, [a, b, ..]
+            if matches!(a, b'8' | b'9' | b'A'..=b'F' | b'a'..=b'f') && b.is_ascii_hexdigit())
+}
+
+/// Whether `tag` starts like a URI, which is what a global tag is.
+fn has_scheme(tag: &str) -> bool {
+    tag.split_once(':').is_some_and(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    })
+}
+
 fn tag_text(tag: &str) -> PyResult<String> {
     if tag.is_empty() {
         return Err(PyValueError::new_err("a tag cannot be empty"));
@@ -971,9 +988,16 @@ fn tag_text(tag: &str) -> PyResult<String> {
     if tag == "!" {
         return Ok(out);
     }
-    for c in body.chars() {
-        let safe =
-            c.is_ascii_alphanumeric() || "-#;/?:@&=+$_.~*'()".contains(c) || (verbatim && c == ',');
+    if verbatim && !has_scheme(tag) {
+        return Err(PyValueError::new_err(
+            "a tag is a local tag (!name) or a URI with a scheme",
+        ));
+    }
+    for (i, c) in body.char_indices() {
+        let safe = c.is_ascii_alphanumeric()
+            || "-#;/?:@&=+$_.~*'()".contains(c)
+            || (verbatim && c == ',')
+            || (c == '%' && kept_escape(&body.as_bytes()[i + 1..]));
         if safe {
             reserve(&mut out, 1)?;
             out.push(c);
@@ -1043,7 +1067,7 @@ impl<'py> Writer<'py> {
         if !v.get_type().is_subclass(tagged)? {
             return self.plain(v);
         }
-        let tag_obj = classes::tagged_slot(py, 0)?.call1((v,))?;
+        let (tag_obj, inner) = classes::tagged_parts(v)?;
         let tag = tag_obj.cast::<PyString>().map_err(|_| {
             PyTypeError::new_err(format!(
                 "a tag must be a str, not {}",
@@ -1055,7 +1079,6 @@ impl<'py> Writer<'py> {
             ))
         })?;
         let tag = tag_text(tag.to_str().map_err(|_| lone_surrogate())?)?;
-        let inner = classes::tagged_slot(py, 1)?.call1((v,))?;
         if inner.get_type().is_subclass(tagged)?
             || inner.is_instance_of::<PyBytes>()
             || inner.is_instance_of::<PyByteArray>()
@@ -1134,7 +1157,7 @@ impl<'py> Writer<'py> {
             return coll(Kind::Seq, v);
         }
         if v.get_type().is_subclass(classes::frozen_mapping(py)?)? {
-            let items = classes::frozen_items(py)?.call1((v,))?;
+            let items = classes::frozen_entries(v)?;
             return coll(Kind::Map, &items);
         }
         if let Ok(b) = v.cast::<PyBytes>() {

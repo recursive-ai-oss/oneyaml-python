@@ -115,8 +115,8 @@
   "pure": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types"
  },
  "rt:own/parse/alias-in-redefinition-after-earlier-anchor-is-recursive": {
-  "native": "ruamel accepts input that YAML 1.2 forbids",
-  "pure": "ruamel accepts input that YAML 1.2 forbids"
+  "native": "ruamel builds a collection that contains itself; oneyaml refuses",
+  "pure": "ruamel builds a collection that contains itself; oneyaml refuses"
  },
  "rt:own/parse/block-scalar-of-only-blank-lines-is-empty": {
   "native": "ruamel rejects input that YAML 1.2 accepts",
@@ -714,8 +714,8 @@
   "pure": "ruamel reads a different value"
  },
  "safe:own/parse/alias-in-redefinition-after-earlier-anchor-is-recursive": {
-  "native": "ruamel accepts input that YAML 1.2 forbids",
-  "pure": "ruamel accepts input that YAML 1.2 forbids"
+  "native": "ruamel builds a collection that contains itself; oneyaml refuses",
+  "pure": "ruamel builds a collection that contains itself; oneyaml refuses"
  },
  "safe:own/parse/block-scalar-of-only-blank-lines-is-empty": {
   "native": "ruamel rejects input that YAML 1.2 accepts",
@@ -1132,5 +1132,818 @@
  "safe:yts/Z9M4": {
   "native": "ruamel rejects input that YAML 1.2 accepts",
   "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "eol-comment:yts/4WA9": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/54T7": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/54T7": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:yts/54T7": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/58MP": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/58MP": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:yts/58MP": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/5BVJ": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/5C5M": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/5C5M": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/5T43": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/5T43": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "lc:yts/5WE3": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "insert:yts/5WE3": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "literal:yts/5WE3": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "quoted:yts/5WE3": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "eol-comment:yts/5WE3": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "above-comment:yts/5WE3": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "start-comment:yts/5WE3": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "insert:yts/6HB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "literal:yts/6HB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "quoted:yts/6HB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "eol-comment:yts/6HB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "above-comment:yts/6HB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "start-comment:yts/6HB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "insert:yts/735Y": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:yts/735Y": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "quoted:yts/735Y": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:yts/735Y": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "above-comment:yts/735Y": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "start-comment:yts/735Y": {
+  "native": "ruamel fails; oneyaml does it",
+  "pure": "ruamel fails; oneyaml does it"
+ },
+ "lc:yts/7W2P": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:yts/8KB6": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: the comment would belong to another node"
+ },
+ "above-comment:yts/8KB6": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "above-comment:yts/8UDB": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:yts/96NN/00": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/96NN/01": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/9BXH": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: the comment would belong to another node"
+ },
+ "above-comment:yts/9BXH": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/A6F9": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "above-comment:yts/C2DT": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "above-comment:yts/CN3R": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:yts/CT4Q": {
+  "native": "ruamel does it; oneyaml refuses: the comment would change what the document reads",
+  "pure": "ruamel does it; oneyaml refuses: the comment would change what the document reads"
+ },
+ "above-comment:yts/CT4Q": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "literal:yts/DBG4": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "quoted:yts/DBG4": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "lc:yts/DFF7": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "above-comment:yts/DFF7": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "above-comment:yts/E76Z": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:yts/F3CP": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/F3CP": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:yts/F3CP": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/F6MC": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/F8F9": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "lc:yts/JTV5": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:yts/JTV5": {
+  "native": "ruamel does it; oneyaml refuses: the comment would change what the document reads",
+  "pure": "ruamel does it; oneyaml refuses: the comment would change what the document reads"
+ },
+ "eol-comment:yts/K858": {
+  "native": "ruamel writes different data; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel writes different data; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "lc:yts/KK5P": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:yts/L24T/00": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/LP6E": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "above-comment:yts/LP6E": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:yts/M29M": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:yts/M5DY": {
+  "native": "ruamel does it; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel does it; oneyaml refuses: the comment would belong to another node"
+ },
+ "above-comment:yts/M5DY": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "above-comment:yts/M7NX": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:yts/MXS3": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/MXS3": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "lc:yts/NHX8": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:yts/PW8X": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:yts/PW8X": {
+  "native": "ruamel fails; oneyaml does it",
+  "pure": "ruamel fails; oneyaml does it"
+ },
+ "eol-comment:yts/Q88A": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/Q88A": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "above-comment:yts/QF4Y": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:yts/R52L": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/R52L": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:yts/R52L": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/SBG9": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/SBG9": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:yts/SBG9": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:yts/SM9W/01": {
+  "native": "ruamel fails; oneyaml does it",
+  "pure": "ruamel fails; oneyaml does it"
+ },
+ "eol-comment:yts/UDM2": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:yts/UDM2": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "lc:yts/UKK6/00": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:yts/UKK6/00": {
+  "native": "ruamel fails; oneyaml does it",
+  "pure": "ruamel fails; oneyaml does it"
+ },
+ "lc:yts/UKK6/01": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "insert:yts/X8DW": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "literal:yts/X8DW": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "quoted:yts/X8DW": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "eol-comment:yts/X8DW": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "above-comment:yts/X8DW": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "start-comment:yts/X8DW": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "literal:yts/Y79Y/001": {
+  "native": "ruamel does it; oneyaml refuses: tabs cannot be used for block indentation"
+ },
+ "eol-comment:yts/Y79Y/001": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "above-comment:yts/ZK9H": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:yts/ZK9H": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "lc:yts/ZWK4": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/edit/add-error-below-null": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:own/edit/add-key-after-a-block-scalar-ending-in-a-line-of-spaces": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/add-key-after-a-block-scalar-with-no-final-line-break": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/add-key-after-a-literal-with-a-tab-in-its-content-and-no-final-line-break": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "literal:own/edit/add-key-after-an-indented-comment-owned-by-the-last-entry": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/edit/add-key-root-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/edit/add-key-root-flow-mapping": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/add-key-root-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:own/edit/alias-refusal-alias-as-sequence-item": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/edit/alias-refusal-alias-as-sequence-item": {
+  "native": "ruamel leaves the comment out; oneyaml does it",
+  "pure": "ruamel leaves the comment out; oneyaml does it"
+ },
+ "eol-comment:own/edit/flow-collection-item": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/edit/flow-collection-item": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/flow-collection-item": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:own/edit/keep-comment-after-edited-literal": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "literal:own/edit/keep-comment-at-end-of-collection": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/edit/keep-crlf-new-literal-uses-crlf": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "lc:own/edit/patch-after-explicit-key-with-key-on-next-line-and-empty-value": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/edit/patch-after-explicit-key-with-key-on-next-line-and-empty-value-scalar-member": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:own/edit/remove-entry-after-block-scalar-with-hash-lines": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "literal:own/edit/remove-entry-after-literal-with-more-indented-comment": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/edit/remove-explicit-first-key-before-empty-explicit-key-in-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel does it; oneyaml refuses: the comment would belong to another node"
+ },
+ "above-comment:own/edit/remove-explicit-first-key-before-empty-explicit-key-in-flow-mapping": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/remove-explicit-first-key-before-empty-explicit-key-in-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "lc:own/edit/remove-key-with-empty-value": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:own/edit/remove-key-with-literal-block": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/remove-last-entry-after-keep-scalar-keeps-its-value": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/remove-last-entry-of-flow-single-pair": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/edit/remove-last-entry-of-flow-single-pair": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/remove-last-entry-of-flow-single-pair": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "literal:own/edit/remove-last-entry-takes-an-indented-comment-before-a-document-end-marker": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:own/edit/remove-last-entry-takes-an-indented-comment-ending-the-stream": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:own/edit/remove-only-entry-with-a-scalar-value-takes-an-indented-comment": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:own/edit/remove-only-item-of-a-root-sequence-takes-an-indented-comment": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:own/edit/remove-only-nested-entry-takes-its-comment-and-leaves-the-footer-below": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/edit/replace-flow-value-after-a-quoted-key-keeps-a-space": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/edit/replace-flow-value-after-a-quoted-key-keeps-a-space": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/replace-flow-value-after-a-quoted-key-keeps-a-space": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:own/edit/replace-literal-followed-by-blank-line-with-list-keeps-literal": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "lc:own/edit/set-empty-value-of-explicit-key-on-next-line": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:own/edit/set-folded-clip": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-folded-clip-to-strip-no-newline": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-folded-strip-keeps-strip": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-folded-to-boolean": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-folded-two-lines-need-an-empty-line": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-clip-blank-line-inside": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-clip-multiline": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-clip-to-keep-for-two-newlines": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-clip-to-strip-no-newline": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-ending-in-a-line-of-spaces-to-an-integer": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-ending-in-a-line-of-spaces-to-text": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-indentation-indicator-needed": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-keep-drops-the-extra-line": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-keep-keeps-keep": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-odd-indentation-kept": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-strip-keeps-strip": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-strip-to-clip-when-newline-added": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-literal-to-integer": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-over-keep-scalar-before-a-comment": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-over-keep-scalar-with-an-empty-line-before-a-comment": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/set-value-of-a-flow-key-without-a-colon": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/edit/set-value-of-a-flow-key-without-a-colon": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/set-value-of-a-flow-key-without-a-colon": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:own/edit/set-value-of-a-multi-line-flow-key-without-a-colon": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: the comment would belong to another node"
+ },
+ "above-comment:own/edit/set-value-of-a-multi-line-flow-key-without-a-colon": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "lc:own/edit/set-value-of-explicit-null-key-at-end-of-large-mapping": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "literal:own/edit/set-value-of-explicit-null-key-at-end-of-large-mapping": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "lc:own/edit/test-null-matches-empty-value": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:own/parse/cr-in-a-literal-block-scalar-reads-as-line-feed": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/parse/crlf-in-a-literal-block-scalar-reads-as-line-feed": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "above-comment:own/parse/flow-sequence-keys-on-consecutive-lines": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "insert:own/parse/line-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/parse/line-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "above-comment:own/parse/line-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "start-comment:own/parse/line-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "insert:own/parse/paragraph-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/parse/paragraph-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "above-comment:own/parse/paragraph-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "start-comment:own/parse/paragraph-separator-is-not-a-line-break": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/roundtrip/block-scalar-chomping-and-indent-indicators": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "lc:own/roundtrip/empty-values-and-null-forms": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/roundtrip/explicit-and-complex-keys": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/roundtrip/realistic-workflow": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "insert:own/roundtrip/unicode-and-escapes": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:own/roundtrip/unicode-and-escapes": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "quoted:own/roundtrip/unicode-and-escapes": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/roundtrip/unicode-and-escapes": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "above-comment:own/roundtrip/unicode-and-escapes": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "start-comment:own/roundtrip/unicode-and-escapes": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "insert:own/schema/alias-as-a-mapping-key": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "eol-comment:own/schema/alias-as-a-mapping-key": {
+  "native": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel writes a document that does not read back; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "above-comment:own/schema/alias-as-a-mapping-key": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "start-comment:own/schema/alias-as-a-mapping-key": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "insert:own/schema/core-non-decimal-integers-take-no-sign": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "literal:own/schema/core-non-decimal-integers-take-no-sign": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "quoted:own/schema/core-non-decimal-integers-take-no-sign": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "eol-comment:own/schema/core-non-decimal-integers-take-no-sign": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "above-comment:own/schema/core-non-decimal-integers-take-no-sign": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "start-comment:own/schema/core-non-decimal-integers-take-no-sign": {
+  "native": "ruamel writes a document that does not read back; oneyaml does it",
+  "pure": "ruamel writes a document that does not read back; oneyaml does it"
+ },
+ "lc:own/schema/core-null-and-boolean": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "eol-comment:own/schema/empty-key-is-null": {
+  "native": "ruamel fails; oneyaml does it",
+  "pure": "ruamel fails; oneyaml does it"
+ },
+ "lc:own/edit/remove-block-key-before-a-margin-colon": {
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/parse/margin-colon-after-a-block-scalar-key-belongs-to-the-outer-mapping": {
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "safe:own/edit/replace-tab-led-root-flow-mapping-keeps-the-tab": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/edit/replace-tab-led-root-flow-mapping-keeps-the-tab": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/edit/replace-tagged-scalar-through-a-tag-directive-keeps-the-tag": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/edit/replace-tagged-scalar-through-a-tag-directive-keeps-the-tag": {
+  "native": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types",
+  "pure": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types"
+ },
+ "rt:own/parse/alias-to-its-own-sequence-used-as-a-mapping-key": {
+  "native": "ruamel builds a collection that contains itself; oneyaml refuses",
+  "pure": "ruamel builds a collection that contains itself; oneyaml refuses"
+ },
+ "safe:own/parse/alias-to-its-own-sequence-used-as-a-mapping-key": {
+  "native": "ruamel builds a collection that contains itself; oneyaml refuses",
+  "pure": "ruamel builds a collection that contains itself; oneyaml refuses"
  }
 }

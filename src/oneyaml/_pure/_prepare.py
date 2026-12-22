@@ -18,6 +18,7 @@ from typing import Any
 
 from .._errors import make_error
 from .._limits import _NONE
+from .._styles import StyledDict, StyledList, StyledStr, Wrapper, styled
 from .._types import FrozenMapping, Tagged
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
@@ -27,10 +28,11 @@ _LEAVES = (str, int, float, bool, type(None))
 class Prepared:
     """A value converted ahead of an edit (see ``prepare``)."""
 
-    __slots__ = ("value",)
+    __slots__ = ("hinted", "value")
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: Any, hinted: bool = False) -> None:
         self.value = value
+        self.hinted = hinted  # the value holds style hints (see ``_styles``)
 
 
 def _utf8_len(s: str) -> int:
@@ -42,7 +44,7 @@ def _base_leaf(x: Any) -> Any:
     if isinstance(x, bool):
         return bool(x)
     if isinstance(x, str):
-        return str.join("", [x])
+        return str.__add__(x, "")
     if isinstance(x, int):
         return int.__add__(x, 0)
     if isinstance(x, float):
@@ -64,6 +66,8 @@ def prepare(value: Any, limits: Any) -> Prepared:
     stack: list[list] = []
     x: Any = value
     have_x = True
+    hinted = False
+    wrappers = 0  # open style wrappers: not levels of the value
     done: Any = None
     done_n = done_b = 0
     while True:
@@ -94,6 +98,15 @@ def prepare(value: Any, limits: Any) -> Prepared:
                     if oid in on_path:
                         raise make_error("circular reference", "other")
                     again = seen.get(oid) if kind != "map" or not _key_position(stack) else None
+                    if kind == "hint":
+                        if _key_position(stack):
+                            raise TypeError("a style wrapper cannot be a mapping key")
+                        hinted = True
+                        wrappers += 1
+                        on_path.add(oid)
+                        keep.append(x)
+                        stack.append([kind, x, iter([x.value]), [], 0, 0])
+                        continue
                     if again is not None:
                         done, done_n, done_b = again
                         ch_nodes += done_n
@@ -111,7 +124,7 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 "limit",
                             )
                     else:
-                        if len(stack) >= max_depth:
+                        if len(stack) - wrappers >= max_depth:
                             raise make_error(
                                 f"the value nests deeper than the limit of {max_depth} levels",
                                 "limit",
@@ -170,21 +183,73 @@ def prepare(value: Any, limits: Any) -> Prepared:
                 done = FrozenMapping(pairs) if _key_position(stack) else pairs
             elif kind == "tag":
                 done = Tagged(src.tag, out[0])
+            elif kind == "hint":
+                wrappers -= 1
+                done = styled(out[0], src.hint)
             else:
                 done = tuple(out) if _key_position(stack) else out
             done_n, done_b = frame[4], frame[5]
-            if not (kind == "map" and _key_position(stack)):
-                seen[id(src)] = (done, done_n, done_b)
-            own_nodes += 1
+            if kind != "hint":
+                if not (kind == "map" and _key_position(stack)):
+                    seen[id(src)] = (done, done_n, done_b)
+                own_nodes += 1
         if not stack:
-            return Prepared(done)
+            return Prepared(done, hinted)
         top = stack[-1]
         top[3].append(done)
         top[4] += done_n
         top[5] += done_b
 
 
-_CONTAINERS = (dict, list, tuple, Tagged, FrozenMapping)
+def restyle(value: Any, block: bool) -> Any:
+    """A prepared value with its hints weakened: with ``block`` off, block scalar hints become
+    double quotes; with it on, all hints are dropped. No recursion."""
+
+    def leaf(x: Any) -> Any:
+        if type(x) is StyledStr:
+            if block:
+                return str.__add__(x, "")
+            return styled(x, '"') if x.hint in "|>" else x
+        return x
+
+    root: list = [None]
+    made: dict[int, Any] = {}  # a part used twice is rebuilt once
+    stack: list = [(value, root, 0)]
+    while stack:
+        item = stack.pop()
+        if len(item) == 4:  # a Tagged whose content is ready
+            tagged, box, holder, slot = item
+            holder[slot] = made[id(tagged)] = Tagged(tagged.tag, box[0])
+            continue
+        x, holder, slot = item
+        new: Any = made.get(id(x))
+        if new is not None:
+            holder[slot] = new
+            continue
+        if isinstance(x, dict):
+            new = dict.fromkeys(x)
+            if not block and type(x) is StyledDict:
+                new = styled(new, x.hint)
+            made[id(x)] = new
+            stack.extend((v, new, k) for k, v in x.items())
+        elif isinstance(x, list):
+            new = [None] * len(x)
+            if not block and type(x) is StyledList:
+                new = styled(new, x.hint)
+            made[id(x)] = new
+            stack.extend((v, new, i) for i, v in enumerate(x))
+        elif isinstance(x, Tagged):
+            box: list = [None]
+            stack.append((x, box, holder, slot))
+            stack.append((x.value, box, 0))
+            continue
+        else:
+            new = leaf(x)
+        holder[slot] = new
+    return root[0]
+
+
+_CONTAINERS = (dict, list, tuple, Tagged, FrozenMapping, StyledDict, StyledList)
 _MISSING = object()
 
 
@@ -264,6 +329,8 @@ def _check_text(s: str) -> None:
 def _classify(x: Any) -> str:
     if isinstance(x, _LEAVES):
         return "leaf"
+    if isinstance(x, Wrapper):
+        return "hint"
     if isinstance(x, (bytes, bytearray, memoryview)):
         return "bytes"
     if isinstance(x, Tagged):

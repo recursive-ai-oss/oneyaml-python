@@ -579,14 +579,138 @@ def test_comments_on_data_written_from_scratch():
     )
 
 
-def test_comments_cannot_be_added_to_a_loaded_document_and_nothing_is_dropped_silently():
+def edited(text, edit):
     y = YAML()
-    d = y.load("a: 1\n")
-    d.yaml_add_eol_comment("note", "a")
-    out = io.StringIO()
-    with pytest.raises(NotImplementedError):
-        y.dump(d, out)
-    assert out.getvalue() == ""
+    data = y.load(text)
+    edit(data)
+    first = dump(y, data)
+    assert dump(y, data) == first  # a tree can be dumped again
+    return first
+
+
+def test_insert_puts_a_key_where_asked_and_keeps_the_rest():
+    text = "# h\na: 1  # ea\n# about c\nc: 3  # ec\n"
+    out = edited(text, lambda d: d.insert(1, "b", 2, comment="new"))
+    assert out == "# h\na: 1  # ea\nb: 2 # new\n# about c\nc: 3  # ec\n"
+    # an existing key moves, taking the new value
+    out = edited("a: 1\nb: 2\nc: 3 # ec\n", lambda d: d.insert(0, "b", 9))
+    assert out == "b: 9\na: 1\nc: 3 # ec\n"
+
+
+def test_a_reordered_mapping_rewrites_only_the_keys_that_moved():
+    out = edited("a: 1 # ea\nb: 2 # eb\nc: 3 # ec\n", lambda d: d.__setitem__("a", d.pop("a")))
+    assert out == "b: 2 # eb\nc: 3 # ec\na: 1\n"
+
+
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [
+        (LiteralScalarString("x\ny\n"), "|\n  x\n  y"),
+        (FoldedScalarString("x"), ">-\n  x"),
+        (SingleQuotedScalarString("x"), "'x'"),
+        (DoubleQuotedScalarString("x"), '"x"'),
+        (PlainScalarString("x"), "x"),
+    ],
+)
+def test_scalar_string_classes_are_honoured_in_a_loaded_tree(value, written):
+    out = edited("a: 'old' # c\nb: [1]\n", lambda d: d.__setitem__("a", value))
+    head, _, rest = written.partition("\n")
+    body = rest + "\n" if rest else ""
+    assert out == f"a: {head} # c\n{body}b: [1]\n"
+    out = edited("k: 1\n", lambda d: d.__setitem__("new", value))
+    assert out == f"k: 1\nnew: {written}\n"
+
+
+def test_the_same_text_in_another_style_is_written_again():
+    def restyle(d):
+        d["a"] = LiteralScalarString(d["a"])
+        d["l"][0] = DoubleQuotedScalarString(d["l"][0])
+        d["l"][1]["k"] = SingleQuotedScalarString(d["l"][1]["k"])
+
+    out = edited("a: text\nl:\n  - x\n  - k: v # c\n  - z\n", restyle)
+    assert out == "a: |-\n  text\nl:\n  - \"x\"\n  - k: 'v' # c\n  - z\n"
+    text = "a: 'x' # c\n"
+    assert edited(text, lambda d: d.__setitem__("a", SingleQuotedScalarString("x"))) == text
+
+
+def test_flow_style_asked_of_a_new_collection_is_honoured():
+    def add(d):
+        seq = CommentedSeq([1, 2])
+        seq.fa.set_flow_style()
+        d["b"] = seq
+
+    assert edited("a: 1\n", add) == "a: 1\nb: [1, 2]\n"
+
+
+def test_comments_are_written_into_a_loaded_document():
+    text = "# top\n\n# a\na: 1 # ea\nb:\n  # c\n  c: 2\nd: 3\n"
+
+    def comment(d):
+        d.yaml_add_eol_comment("new ea", "a")
+        d.yaml_set_comment_before_after_key("d", before="before d")
+        d["b"].yaml_set_start_comment("start of b")
+        d["b"].yaml_add_eol_comment("# ec", "c")
+
+    assert edited(text, comment) == (
+        "# top\n\n# a\na: 1 # new ea\nb:\n  # start of b\n  # c\n  c: 2 # ec\n# before d\nd: 3\n"
+    )
+    out = edited(text, lambda d: d.yaml_set_start_comment("first\nsecond"))
+    assert out == text.replace("# a\n", "# first\n# second\n")
+    out = edited("a:\n  c: 2\nd: 3\n", lambda d: d.yaml_set_comment_before_after_key(
+        "a", after="under a", after_indent=2
+    ))  # fmt: skip
+    assert out == "a:\n  # under a\n  c: 2\nd: 3\n"
+    out = edited("- a\n# old\n- b\n", lambda d: d.yaml_set_comment_before_after_key(0, after="x"))
+    assert out == "- a\n# x\n# old\n- b\n"
+
+
+def test_a_start_comment_of_a_mapping_in_a_sequence_goes_above_its_item():
+    out = edited("l:\n  # old\n  - a: 1\n", lambda d: d["l"][0].yaml_set_start_comment("new"))
+    assert out == "l:\n  # old\n  # new\n  - a: 1\n"
+
+
+def test_comments_on_new_entries_are_written():
+    def add(d):
+        d["new"] = CommentedMap(x=1)
+        d["new"].yaml_add_eol_comment("inner", "x")
+        d.yaml_add_eol_comment("outer", "new")
+
+    assert edited("a: 1\n", add) == "a: 1\nnew: # outer\n  x: 1 # inner\n"
+
+
+def test_a_comment_with_no_place_is_an_error_and_writes_nothing():
+    for text, comment in [
+        ("[1, 2]\n", lambda d: d.yaml_add_eol_comment("x", 0)),
+        ("a: 1\n", lambda d: d.yaml_set_comment_before_after_key("a", after="x")),
+    ]:
+        y = YAML()
+        d = y.load(text)
+        comment(d)
+        out = io.StringIO()
+        with pytest.raises(oneyaml.YAMLError):
+            y.dump(d, out)
+        assert out.getvalue() == ""
+
+
+def test_lc_gives_lines_and_columns_from_zero():
+    y = YAML()
+    d = y.load("a: 1 # c\nb:\n  - x\n  - {y: &v 1}\nc: *v\n? [k]\n: 2\n")
+    assert (d.lc.line, d.lc.col) == (0, 0)
+    assert d.lc.key("b") == (1, 0) and d.lc.value("b") == (2, 2)
+    assert d.lc.value("c") == (3, 8)  # where what the alias stands for is
+    assert d.lc.key(("k",)) == (5, 2)
+    seq = d["b"]
+    assert (seq.lc.line, seq.lc.col) == (2, 2)
+    assert seq.lc.item(1) == (3, 4)
+    assert seq[1].lc.key("y") == (3, 5)
+    with pytest.raises(KeyError):
+        d.lc.key("zz")
+    # positions are those of the text as read, after edits and dumps too
+    d.insert(0, "first", 0)
+    seq.append("z")
+    dump(y, d)
+    assert d.lc.key("b") == (1, 0) and seq.lc.item(0) == (2, 4)
+    assert CommentedMap().lc.line is None
 
 
 def test_dates_and_other_scalars_are_written():

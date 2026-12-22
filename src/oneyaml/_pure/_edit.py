@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 from .._errors import PatchError
+from .._styles import StyledStr
 from .._types import Tagged
 from . import _tree as T
 from . import _write as W
@@ -80,13 +81,16 @@ def following_breaks(text: str, pos: int) -> int:
     """How many line breaks follow ``pos`` back to back: the end of its line and the blank lines
     after it. A keep scalar's value counts them, so new text that ends with one needs to know."""
     k = line_end(text, pos)
-    if text[pos:k].strip(" \t") != "" or k >= len(text):
+    if text[pos:k].strip(" \t") != "":
         return 0
+    if k >= len(text):
+        return int(k > pos == line_start(text, pos))
     j = next_line(text, k)
     n = 1
     while j < len(text):
         k = line_end(text, j)
-        if k < len(text) and text[j:k].strip(" \t") == "":
+        # A last line of blanks counts without a break of its own: a keep scalar reads one.
+        if (k < len(text) or k > j) and text[j:k].strip(" \t") == "":
             n += 1
             j = next_line(text, k)
         else:
@@ -106,6 +110,31 @@ def comment_after(text: str, pos: int) -> int | None:
             return len(line) - len(s) if s[0] == "#" else None
         j = next_line(text, k)
     return None
+
+
+def swallows_from(text: str, pos: int) -> int:
+    """The least indentation at which block scalar content ending before ``pos`` would leave
+    what follows alone: a line of blanks longer than the content indent is content. That is one
+    less than the longest such line among the blank lines that follow, -1 when there is none."""
+    j = pos if pos == line_start(text, pos) else next_line(text, pos)
+    longest = 0
+    while j < len(text):
+        k = line_end(text, j)
+        if text[j:k].strip(" \t") != "":
+            break
+        longest = max(longest, k - j)
+        j = next_line(text, k)
+    return longest - 1
+
+
+def comes_after(text: str, pos: int) -> int | None:
+    """``comment_after``, raised to what the blank lines that follow ask for: a block scalar
+    written before ``pos`` must be indented deeper than the result."""
+    after = comment_after(text, pos)
+    blanks = swallows_from(text, pos)
+    if blanks < 0:
+        return after
+    return blanks if after is None else max(after, blanks)
 
 
 def doc_break(doc: Doc, near: int = 0) -> str:
@@ -290,6 +319,24 @@ def entry_start(doc: Doc, key: int) -> int:
     return p
 
 
+def explicit_start(doc: Doc, key: int) -> int:
+    """``entry_start``, also finding a ``?`` that stands on an earlier line than its key."""
+    start = entry_start(doc, key)
+    text = doc.text
+    if start != doc.ps[key] or not only_blanks_before(text, start):
+        return start
+    a = line_start(text, start)
+    while a > 0:
+        a = prev_line(text, a)
+        line = text[a : line_end(text, a)]
+        bare = line.split("#", 1)[0].rstrip(" \t")
+        if bare:
+            if bare == "?" or bare.endswith((" ?", "\t?")):
+                return a + len(bare) - 1
+            break
+    return start
+
+
 def dash_of(doc: Doc, seq: int, index: int, prev_end: int) -> int:
     if index == 0:
         return doc.st[seq]
@@ -360,14 +407,22 @@ def node_extent(doc: Doc, r: int, above: int | None = None) -> int:
 
 
 def block_content_indent(doc: Doc, r: int) -> int | None:
-    """The indentation of the first content line of a block scalar, or None without one."""
+    """The content indentation of the block scalar at row ``r``: what its indentation indicator
+    says, else that of its first line that is not only spaces; None when it has neither."""
     text = doc.text
+    indicator = scalar_header(doc, r)[1]
+    if indicator is not None:
+        # Counted from the column of the collection that holds the scalar, -1 at the top.
+        p = r - 1
+        while p >= 0 and not (doc.kind[p] in (K_MAP, K_SEQ) and p + doc.sz[p] > r):
+            p -= 1
+        return max((col(text, doc.st[p]) if p >= 0 else -1) + indicator, 0)
     j = next_line(text, doc.st[r])
     end = doc.en[r]
     while j < end:
         k = line_end(text, j)
         line = text[j:k]
-        if line.strip(" \t") != "":
+        if line.strip(" ") != "":
             return len(line) - len(line.lstrip(" "))
         j = next_line(text, k)
     return None
@@ -478,7 +533,7 @@ def new_block(
     ``extra`` line breaks of its own), and how many breaks follow it."""
     text = doc.text
     following = extra + following_breaks(text, pos)
-    block = W.block_text(value, indent, lay, inline_first, following, comment_after(text, pos))
+    block = W.block_text(value, indent, lay, inline_first, following, comes_after(text, pos))
     return block, following
 
 
@@ -796,7 +851,11 @@ def _inline_target(doc: Doc, loc: Loc, slot_kind: str, ind_end: int) -> tuple[in
                 # A flow mapping key with no value: `b` or `b:` right before a comma. The value
                 # needs its colon (`b:2` would be one plain scalar), and a space after it.
                 if a == doc.en[loc.key]:
-                    prefix = ": "
+                    # Right behind a "?", an alias, an anchor or a tag, ":" would be read
+                    # as part of it ("?:" is a plain scalar).
+                    key = loc.key
+                    empty_key = doc.st[key] == doc.en[key] and doc.kind[key] == K_SCALAR
+                    prefix = " : " if empty_key or doc.kind[key] == K_ALIAS else ": "
                 elif text[a - 1 : a] == ":":
                     if text[a : a + 1] in (" ", "\t"):
                         a += 1
@@ -834,6 +893,10 @@ def _put_inline(
     nl = doc_break(doc, en0)
     row_kind = K_SCALAR
     blk = None
+    wants_block = type(tv) is StyledStr and tv.hint in "|>" and not pflow
+    wants_block = wants_block and (slot_kind != "map" or ind_end >= 0)
+    if wants_block and _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end):
+        return
     if is_empty_coll:
         content = "[]" if isinstance(tv, (list, tuple)) else "{}"
         style = "f"
@@ -846,7 +909,9 @@ def _put_inline(
         style = ":"
         valtext = content
     else:
-        if isinstance(tv, str) and old_block and not pflow:
+        if type(tv) is StyledStr:
+            pass  # the wrapper says how; a block style that did not fit is double-quoted
+        elif isinstance(tv, str) and old_block and not pflow:
             blk = _block_for(doc, loc, r, tv, sty0, en0, en_ext, nl)
         elif isinstance(tv, str) and "\n" in tv and k in (K_MAP, K_SEQ) and not pflow:
             # Text with line breaks that takes the place of a collection is new content, so it
@@ -858,7 +923,7 @@ def _put_inline(
             hint = sty0 if sty0 in "'\"" and not empty_old else None
             content, style, valtext = W.scalar_inline(tv, hint, pflow, False, row_tag is not None)
     if slot_kind == "map" and ind_end < 0:
-        _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext)
+        _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext, row_kind)
         return
     a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
     full = prefix + pr + content + suffix
@@ -874,6 +939,75 @@ def _put_inline(
         rows.kind[0] = row_kind
         rows.val[0] = None
     splice(doc, a, b, full, r, r + doc.sz[r], rows, loc.anc, (en0, rows.en[0]))
+
+
+def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
+    """Write ``tv``, a string hinted as a block scalar, where the node is; False when no block
+    style can hold it there."""
+    r = loc.row
+    text = doc.text
+    k = doc.kind[r]
+    en0 = doc.en[r]
+    nl = doc_break(doc, en0)
+    old_block = k == K_SCALAR and doc.sty[r] in "|>"
+    if slot_kind == "root":
+        par = -1
+        ci = make_layout(doc, -1, [], None).step
+    else:
+        lay = make_layout(doc, loc.parent, loc.anc, r)
+        if slot_kind == "map":
+            par = col(text, entry_start(doc, loc.key))
+            ci = par + lay.step
+        else:
+            par = col(text, ind_end - 1)
+            ci = par + 2
+    chomp = None
+    if old_block:
+        chomp = scalar_header(doc, r)[0]
+        ci = block_content_indent(doc, r) or ci
+    a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
+    # A comment on the line goes behind the header: after the content it would be part of it.
+    if old_block:
+        m = _HEADER(text, doc.st[r])
+        tail = _line_comment(text, m.end() if m else doc.st[r] + 1)
+    elif suffix.strip():
+        tail = suffix
+    else:
+        tail = _line_comment(text, b)
+        b += len(tail)
+    if tail and tail[0] not in " \t":
+        tail = " " + tail
+    after = comes_after(text, b)
+    if after is not None and after >= ci:
+        return False  # the comment below would be read as content
+    for style in W.block_styles(tv.hint):
+        res = W.block_scalar(tv, style, ci, nl, chomp, par, False)
+        if res is None:
+            continue
+        body, t = res
+        header, brk, rest = body.partition(nl)
+        body = header + tail + brk + rest
+        if header.endswith("+"):
+            extra = t - following_breaks(text, b)
+            if extra < 0:
+                continue  # blank lines that follow would become part of the value
+            body += nl * extra
+        if b > a and text[b - 1] in "\r\n" and not body.endswith(("\r", "\n")):
+            body += nl  # the old text ended with its line break: give it back
+        ps_new = a + len(prefix)
+        st_new = ps_new + len(pr)
+        rows = scalar_rows(
+            ps_new,
+            st_new,
+            st_new + len(body.rstrip("\r\n")),
+            style,
+            anchor,
+            row_tag,
+            str.__add__(tv, ""),
+        )
+        splice(doc, a, b, prefix + pr + body, r, r + doc.sz[r], rows, loc.anc, (en0, rows.en[0]))
+        return True
+    return False
 
 
 def _block_over_collection(doc, loc, tv, slot_kind, ind_end, nl) -> str | None:
@@ -897,7 +1031,7 @@ def _block_over_collection(doc, loc, tv, slot_kind, ind_end, nl) -> str | None:
     else:
         return None
     res = W.block_scalar(tv, "|", ci, nl, None, par, False)
-    if res is None or res[1] > 1:
+    if res is None or res[1] > 1 or swallows_from(text, doc.en[loc.row]) >= ci:
         return None
     if slot_kind == "root" and res[0][1:2].isdigit():
         return None  # an indentation indicator at the root reads differently; quote instead
@@ -918,8 +1052,8 @@ def _block_for(doc, loc, r, tv, sty0, en0, en_ext, nl) -> str | None:
     elif ci is None:
         ci = par + 2
     res = W.block_scalar(tv, sty0, ci, nl, chomp, ipar, ind is not None)
-    if res is None:
-        return None
+    if res is None or swallows_from(text, en_ext) >= ci:
+        return None  # blank lines that follow would become part of the value
     body, t = res
     new_incl = body.split(nl, 1)[0].endswith("+")
     old_incl = en_ext > en0 and text[en_ext - 1] in "\r\n"
@@ -933,7 +1067,7 @@ def _block_for(doc, loc, r, tv, sty0, en0, en_ext, nl) -> str | None:
     return body
 
 
-def _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext):
+def _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext, kind):
     """The value of an explicit key that has no ``:`` line goes on a line of its own."""
     text = doc.text
     key = loc.key
@@ -945,6 +1079,8 @@ def _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext):
     ps_new = a + len(lead)
     st_new = ps_new + len(pr)
     rows = scalar_rows(ps_new, st_new, st_new + len(content), style, anchor, row_tag, valtext)
+    if kind != K_SCALAR:  # an empty collection
+        rows.kind[0], rows.val[0] = kind, None
     r = loc.row
     splice(doc, a, a, full, r, r + doc.sz[r], rows, loc.anc, (doc.en[r], rows.en[0]))
 
@@ -956,9 +1092,18 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
     text = doc.text
     k = doc.kind[r]
     anc = loc.anc
+    if slot_kind == "map" and ind_end < 0 and not pflow:
+        # An explicit key with no ":" line: it gets one, and the collection follows it.
+        a = line_end(text, doc.en[loc.key])
+        lead = doc_break(doc, doc.en[loc.key]) + " " * col(text, entry_start(doc, loc.key)) + ":"
+        ind_end = a + len(lead)
+        empty = scalar_rows(ind_end, ind_end, ind_end, ":", None, None, "")
+        splice(doc, a, a, lead, r, r + 1, empty, anc, (doc.en[r], ind_end))
+        text = doc.text
     old_flow = k in (K_MAP, K_SEQ) and doc.sty[r] in "fp"
     inner = tv.value if isinstance(tv, Tagged) else tv
-    if pflow or old_flow:
+    hinted = getattr(inner, "hint", None)  # a Flow or Block wrapper
+    if pflow or (hinted == "f" if hinted else old_flow):
         flow = W.flow_text(tv, None)
         a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
         full = prefix + pr + flow + suffix
@@ -1164,6 +1309,46 @@ def insert_member(doc: Doc, loc: Loc, key: str, value: Any, by_text: bool = True
     splice(doc, pos, pos, new, hi, hi, rows, anc, (old_end, rows.en[1]))
 
 
+def insert_entry(doc: Doc, loc: Loc, index: int, key: Any, value: Any) -> None:
+    """Add ``key: value`` before entry ``index`` of the mapping at ``loc`` (past the end:
+    after the last). The caller has checked that the mapping has no such key."""
+    p = loc.row
+    if loc.alias:
+        raise refuse("refused-alias", "the path goes through an alias")
+    ents = members(doc, p)
+    if index >= len(ents):
+        insert_member(doc, loc, key, value, False)
+        return
+    anc = [*loc.anc, p]
+    text = doc.text
+    if doc.sty[p] == "p":
+        _braces_for_pair(doc, p, loc.anc)
+    if doc.sty[p] == "f":
+        _insert_flow(doc, p, anc, index, key, value)
+        return
+    lk, lv = ents[index]
+    start = explicit_start(doc, lk)
+    kcol = col(text, start)
+    lay = make_layout(doc, p, anc, lv)
+    own_line = only_blanks_before(text, start)
+    if own_line:
+        pos = leading_comments_start(doc, line_start(text, start), kcol, index > 0)
+        pos += text.startswith("\ufeff", pos)  # a byte order mark stays in front
+        snippet, fol = new_block(doc, {key: value}, kcol, lay, False, pos, 1)
+        new = snippet + lay.nl
+        rows = drop_first_row(snippet_rows(snippet, 0, pos, fol, lay.nl))
+    else:
+        # the entry shares its line with an outer "- ": the new one takes that line
+        pos = start
+        snippet, fol = new_block(doc, {key: value}, kcol, lay, True, pos, 1)
+        new = snippet + lay.nl + " " * kcol
+        rows = drop_first_row(snippet_rows(snippet, kcol, pos, fol, lay.nl))
+    old_st = doc.st[p]
+    splice(doc, pos, pos, new, lk, lk, rows, anc)
+    if index == 0 and own_line:
+        set_start(doc, anc, old_st, pos + kcol)
+
+
 def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, value: Any) -> None:
     """Add a member or item to a flow collection at ``index`` (None: the end)."""
     is_map = doc.kind[p] == K_MAP
@@ -1350,7 +1535,7 @@ def remove_node(doc: Doc, loc: Loc) -> None:
         return
     ls = line_start(text, s)
     a = leading_comments_start(doc, ls, kcol, has_prev)
-    b = entry_end(doc, lo if is_map else r, r, kcol)
+    b = entry_end(doc, lo if is_map else r, r, kcol, True)
     # a white-space-only line after a block scalar would join it once the entry is gone
     is_last = hi == p + doc.sz[p]
     keep_prev = False
@@ -1382,6 +1567,33 @@ def remove_node(doc: Doc, loc: Loc) -> None:
     splice(doc, a, b, "", lo, hi, None, anc, ends)
     if new_st is not None:
         set_start(doc, anc, old_st, new_st)
+    _keep_blanks_out(doc, lo, a, anc)
+
+
+def _keep_blanks_out(doc: Doc, lo: int, pos: int, anc: list[int]) -> None:
+    """After a removal at ``pos`` (before row ``lo``): when a block scalar now comes right
+    before it, the blank lines that follow must not join its value."""
+    r = lo - 1
+    if r < 0 or doc.kind[r] != K_SCALAR or doc.sty[r] not in "|>":
+        return
+    text = doc.text
+    if pos != line_start(text, pos) or text[doc.en[r] : pos].strip(" \t\r\n"):
+        return
+    keep = scalar_header(doc, r)[0] == "+"
+    ci = block_content_indent(doc, r)
+    cuts = []
+    j = pos
+    while j < len(text):
+        k = line_end(text, j)
+        if text[j:k].strip(" \t") != "":
+            break
+        if keep:  # every blank line counts
+            cuts.append((j, next_line(text, k)))
+        elif ci is not None and k - j > ci:
+            cuts.append((j, k))
+        j = next_line(text, k)
+    for a, b in reversed(cuts):
+        splice(doc, a, b, "", lo, lo, None, anc)
 
 
 _COMMENT_LINE = re.compile(r"([ \t]*)#[^\r\n]*").match
