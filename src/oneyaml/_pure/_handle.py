@@ -767,26 +767,34 @@ class Handle:
         self._free()  # before anything reads rows an edit may have half changed
         ops = self._ops(ops)
         doc = self._patch_doc_or_refuse(d)
-        comment = _INDENTED_COMMENT(self._following(doc))
-        settle = None
-        if comment:
-            indent = len(comment[1])
-
-            def settle() -> None:
-                _quote_swallowing_end(doc, indent)
-
+        settle = self._settler(doc)
         self._apply(
             doc, lambda: P.apply_patch(doc, ops, self._p.limits, B.Bounds.of(self._p), settle)
         )
+
+    def _settler(self, doc: Doc) -> Callable[[bool], None]:
+        """What leaves the end of ``doc`` after one operation of a patch as that operation alone
+        would, so that a patch writes the bytes of its operations made one after the other."""
+        following = self._following(doc)
+        comment = _INDENTED_COMMENT(following)
+        indent = len(comment[1]) if comment else 0
+
+        def settle(was_open: bool) -> None:
+            E.keep_end(doc, was_open, not following)
+            if indent:
+                _quote_swallowing_end(doc, indent)
+
+        return settle
 
     def merge_patch(self, d: int, patch: Any) -> None:
         """Apply an RFC 7396 merge patch (a JSON-shaped value), all or nothing."""
         self._free()  # before anything reads rows an edit may have half changed
         patch = _unhinted(self.prepare(patch))
         doc = self._patch_doc_or_refuse(d)
+        settle = self._settler(doc)
 
         def merge() -> bool:
-            P.apply_merge(doc, patch, self._p.limits, B.Bounds.of(self._p))
+            P.apply_merge(doc, patch, self._p.limits, B.Bounds.of(self._p), settle)
             return True
 
         self._apply(doc, merge)

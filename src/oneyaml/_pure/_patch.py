@@ -249,10 +249,18 @@ class Patcher:
 
     # ---- merge patch ---------------------------------------------------------------------
 
-    def merge(self, patch: Any) -> None:
+    def merge(self, patch: Any, settle: Callable[[bool], None]) -> None:
+        """Merge ``patch`` in, as the operations it amounts to made one after the other:
+        ``settle`` follows each, as in ``apply_patch``."""
         doc = self.doc
+
+        def step(edit: Callable[..., None], *args: Any) -> None:
+            was_open = E.open_end(doc)
+            edit(*args)
+            settle(was_open)
+
         if type(patch) is not dict:
-            self.replace([], patch)
+            step(self.replace, [], patch)
             return
         work: list[tuple[list[str], dict]] = [([], patch)]
         while work:
@@ -265,7 +273,7 @@ class Patcher:
                 raise E.refuse("refused-alias", "the path goes through an alias")
             if doc.kind[r] != K_MAP:
                 # a target that is no mapping is treated as an empty one (RFC 7396)
-                self.replace(toks, strip_nulls(pd))
+                step(self.replace, toks, strip_nulls(pd))
                 continue
             if not pd:
                 continue
@@ -279,11 +287,11 @@ class Patcher:
                 if v == -2:
                     raise E.refuse("refused-ambiguous", f"more than one key reads {name!r}")
                 if v == -1:
-                    self.add([*toks, name], strip_nulls(val))
+                    step(self.add, [*toks, name], strip_nulls(val))
                 elif type(val) is dict:
                     nested.append(([*toks, name], val))
                 else:
-                    self.replace([*toks, name], val)
+                    step(self.replace, [*toks, name], val)
                 # rows shift after every edit: look the mapping up again
                 loc = E.locate(doc, toks)
                 r = loc.row
@@ -292,7 +300,7 @@ class Patcher:
                 if v == -2:
                     raise E.refuse("refused-ambiguous", f"more than one key reads {name!r}")
                 if v >= 0:
-                    self.remove([*toks, name])
+                    step(self.remove, [*toks, name])
                     loc = E.locate(doc, toks)
                     r = loc.row
             work.extend(reversed(nested))
@@ -317,12 +325,13 @@ def apply_patch(
     doc: Doc,
     ops: list[dict],
     limits: Any,
-    bounds: Any = None,
-    settle: Callable[[], None] | None = None,
+    bounds: Any,
+    settle: Callable[[bool], None],
 ) -> bool:
     """Apply ``ops`` to ``doc``; on any failure the document is as it was and the refusal
     names the operation. True when an operation other than ``test`` ran. ``settle`` is run
-    after each operation that changes the document, to leave it as that operation alone would."""
+    after each operation that changes the document, to leave it as that operation alone would;
+    it is told whether ``open_end`` held before the operation."""
     snap = Snapshot(doc)
     p = Patcher(doc, limits)
     i = 0
@@ -331,6 +340,7 @@ def apply_patch(
         for i, op in enumerate(ops):
             name, op = check_op(i, op)
             toks = parse_pointer(op["path"])
+            was_open = E.open_end(doc)
             if name == "add":
                 p.add(toks, op["value"])
             elif name == "replace":
@@ -343,8 +353,8 @@ def apply_patch(
                 p.copy(parse_pointer(op["from"]), toks)
             else:
                 p.move(parse_pointer(op["from"]), toks)
-            if settle is not None and name != "test":
-                settle()
+            if name != "test":
+                settle(was_open)
     except BaseException as exc:
         snap.restore()
         if isinstance(exc, E.Refusal) and exc.index is None:
@@ -355,12 +365,14 @@ def apply_patch(
     return any(isinstance(op, dict) and op.get("op") != "test" for op in ops)
 
 
-def apply_merge(doc: Doc, patch: Any, limits: Any, bounds: Any = None) -> None:
+def apply_merge(
+    doc: Doc, patch: Any, limits: Any, bounds: Any, settle: Callable[[bool], None]
+) -> None:
     snap = Snapshot(doc)
     p = Patcher(doc, limits)
     doc.bounds = bounds
     try:
-        p.merge(patch)
+        p.merge(patch, settle)
     except BaseException:
         snap.restore()
         raise

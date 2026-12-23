@@ -147,3 +147,25 @@ def test_a_header_that_grows_is_held_to_the_size_limit(api):
         doc.patch([{"op": "add", "path": "/b", "value": 1}])
     assert caught.value.category == "limit"
     assert str(doc) == src
+
+
+@pytest.mark.parametrize(
+    ("together", "one_by_one"),
+    [
+        (
+            _patch(
+                {"op": "add", "path": "/b", "value": "p\n"},
+                {"op": "replace", "path": "/b", "value": "q"},
+            ),
+            [_set("b", "p\n"), _set("b", "q")],
+        ),
+        (lambda d: d.merge_patch({"b": "p\n", "c": 1}), [_set("b", "p\n"), _set("c", 1)]),
+    ],
+    ids=["patch", "merge patch"],
+)
+def test_a_patch_ends_the_text_as_its_edits_one_by_one_do(api, together, one_by_one):
+    patched, edited = oneyaml.parse("a: 1"), oneyaml.parse("a: 1")
+    together(patched)
+    for edit in one_by_one:
+        edit(edited)
+    assert str(patched) == str(edited)
