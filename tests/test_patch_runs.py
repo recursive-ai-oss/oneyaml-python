@@ -13,7 +13,7 @@ def lines(n):
 
 
 MAPPING = (
-    "# head\nk0: a\nk1: 'b'\nk2: c # c2\nk3: d\n# k4\nk4: e\nk5: f\n\nk6: g\nk7: |\n  h\n"
+    "# head\nk0: a\nk1: 'b'\nk2: c # c2\nk3: d\n# about e\nk4: e\nk5: f\n\nk6: g\nk7: |\n  h\n"
     'k8: i\nk9: &x j\nk10: *x\nk11: "l\n  # m"\nk12: n\nk13:\nk14: o\n  # p\n'
     "k15: q\nk16: r\nk17: s\nk18: t\nk19: u\n"
 )
