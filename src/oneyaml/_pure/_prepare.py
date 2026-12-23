@@ -19,7 +19,7 @@ from typing import Any
 from .._errors import make_error
 from .._limits import _NONE
 from .._styles import StyledDict, StyledList, StyledStr, Wrapper, styled
-from .._types import FrozenMapping, Tagged
+from .._types import FrozenMapping, Tagged, frozen_entries, tagged_parts
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 _LEAVES = (str, int, float, bool, type(None))
@@ -33,6 +33,13 @@ class Prepared:
     def __init__(self, value: Any, hinted: bool = False) -> None:
         self.value = value
         self.hinted = hinted  # the value holds style hints (see ``_styles``)
+
+
+def _tag_and_value(node: Tagged) -> tuple[str, Any]:
+    tag, value = tagged_parts(node)
+    if not isinstance(tag, str):
+        raise TypeError(f"a tag must be a str, not {type(tag).__name__}")
+    return str.__add__(tag, ""), value
 
 
 def _utf8_len(s: str) -> int:
@@ -130,9 +137,11 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 "limit",
                             )
                         if kind == "map":
+                            if isinstance(x, FrozenMapping):
+                                frozen_entries(x)  # refuse a broken one before reading it
                             items = list(_flatten(x.items()))
                         elif kind == "tag":
-                            items = [x.value]
+                            items = [_tag_and_value(x)[1]]
                         else:
                             items = list(x) if type(x) in (list, tuple) else _drain(x)
                         runs = _leaf_run(items, digit_cap) if kind != "tag" else None
@@ -182,7 +191,7 @@ def prepare(value: Any, limits: Any) -> Prepared:
                     raise make_error("the mapping has a key twice", "other")
                 done = FrozenMapping(pairs) if _key_position(stack) else pairs
             elif kind == "tag":
-                done = Tagged(src.tag, out[0])
+                done = Tagged(_tag_and_value(src)[0], out[0])
             elif kind == "hint":
                 wrappers -= 1
                 done = styled(out[0], src.hint)

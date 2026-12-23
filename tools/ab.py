@@ -11,7 +11,8 @@ keeps one worker process alive for the whole run.
 ``--a`` and ``--b`` take a virtual environment directory or a Python executable. ``--workloads``
 is a directory of workload folders, one per name, each with ``input.yaml`` and, for the tasks that
 need them, ``edit.json`` (``{"ops": [...]}`` of replace and remove steps) and ``patch.json``
-(``{"ops": [...]}`` of RFC 6902 operations); the kit's benchmark workloads have this layout.
+(``{"ops": [...]}`` of RFC 6902 operations); the conformance suite's benchmark workloads have
+this layout.
 
 Tasks:
     parse   oneyaml.parse(bytes)

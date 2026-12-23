@@ -1,7 +1,7 @@
 """The two backends' lossless handles agree: the same calls give the same answers.
 
 Reads are compared exactly. Edits are compared by what they do to the value and by the error they
-raise (its type and category); the exact bytes an edit writes are the kit's concern, not this
+raise (its type and category); the exact bytes an edit writes are the conformance suite's concern, not this
 test's.
 """
 

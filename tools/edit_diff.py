@@ -1,4 +1,4 @@
-"""Seeded differential of the two backends' edits over the yaml-test-suite and the kit's own inputs.
+"""Seeded differential of the two backends' edits over the conformance suite's inputs.
 
 Every input both backends parse gets edits made alike on each: set, insert, remove, RFC 6902
 patches and RFC 7396 merge patches, once each on a fresh parse (``single``) and as runs of several
@@ -7,7 +7,7 @@ bytes. Disagreements are grouped by a signature (the operation and the shape of 
 differing lines) so that a class can be read once and counted.
 
 Usage:
-    python tools/edit_diff.py --kit PATH/TO/KIT [--seeds 3] [--run-length 4] [--classes]
+    python tools/edit_diff.py --conformance-dir PATH [--seeds 3] [--run-length 4] [--classes]
                               [--show SIGNATURE] [--json OUT.json]
 
 Needs both backends (the native module installed). Deterministic: the same arguments and
@@ -233,11 +233,11 @@ def bucket(op, before, a, b):
     return "other"
 
 
-def inputs(kit: Path):
+def inputs(root: Path):
     out = []
-    for f in sorted((kit / "suites" / "yaml-test-suite").glob("data-*/**/in.yaml")):
+    for f in sorted((root / "suites" / "yaml-test-suite").glob("data-*/**/in.yaml")):
         out.append(("yts/" + f.parent.relative_to(f.parents[1]).as_posix(), f.read_bytes()))
-    for f in sorted((kit / "suites" / "own" / "cases").glob("**/input.yaml")):
+    for f in sorted((root / "suites" / "own" / "cases").glob("**/input.yaml")):
         out.append(("own/" + f.parent.name, f.read_bytes()))
     return out
 
@@ -279,7 +279,7 @@ def run_input(tag, data, seeds, run_length, native, pure, found, digest, stats):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--kit", required=True, help="the kit checkout")
+    ap.add_argument("--conformance-dir", required=True, help="the conformance suite checkout")
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--run-length", type=int, default=4)
     ap.add_argument("--classes", action="store_true", help="list the classes with counts")
@@ -300,7 +300,7 @@ def main() -> int:
     found: dict = defaultdict(list)
     stats: Counter = Counter()
     digest = hashlib.sha256()
-    for tag, data in inputs(Path(args.kit)):
+    for tag, data in inputs(Path(args.conformance_dir)):
         if args.only and args.only not in tag:
             continue
         run_input(tag, data, args.seeds, args.run_length, native, pure, found, digest, stats)

@@ -414,7 +414,7 @@ fn is_special_float(text: &str) -> bool {
 }
 
 /// Whether `f` is what an overflow or an underflow left of the number written as `text`.
-fn is_out_of_range(f: f64, text: &str) -> bool {
+pub(crate) fn is_out_of_range(f: f64, text: &str) -> bool {
     if f.is_infinite() {
         return !is_special_float(text);
     }

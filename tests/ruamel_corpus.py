@@ -1,4 +1,4 @@
-"""Helpers for the comparison of the ruamel compat module with ruamel.yaml on the kit's cases.
+"""Helpers for the comparison of the ruamel compat module with ruamel.yaml on the conformance cases.
 
 The functions give, for each case, what happened, so that the tests can pin the exact list of
 differences (``ruamel_differences.json``) and of edits the engine cannot make
@@ -22,9 +22,9 @@ from oneyaml.compat.ruamel import YAML
 RUAMEL_NEVER_FINISHES = {"own/safety/duplicate-keys-nested-200-levels-deep"}
 
 
-def kit_cases(kit: str, reference_load: bool = False):
-    """(case id, path) of every yaml-test-suite input and every kit case input."""
-    suites = pathlib.Path(kit) / "suites"
+def conformance_cases(root: str, reference_load: bool = False):
+    """(case id, path) of every yaml-test-suite input and every other conformance case input."""
+    suites = pathlib.Path(root) / "suites"
     for p in sorted(suites.glob("yaml-test-suite/data-*/**/in.yaml")):
         rel = p.parent.relative_to(suites / "yaml-test-suite").as_posix().split("/", 1)[1]
         yield "yts/" + rel, p

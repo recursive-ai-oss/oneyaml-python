@@ -34,7 +34,7 @@ use crate::classes;
 use crate::errors::{Fail, category_of, guarded, raise, to_pyerr};
 use crate::input::encoding_error;
 use crate::limits::Lim;
-use crate::ops::{self, Op, Tag};
+use crate::ops::{self, Op, Tag, is_out_of_range};
 use crate::pyvalue;
 use crate::reader::{Builder, R};
 
@@ -103,7 +103,18 @@ fn tokens(path: &Bound<'_, PyAny>) -> PyResult<Vec<Tok>> {
                 Err(_) => return Err(PyTypeError::new_err("an integer token has no digits")),
             }
         } else if let Ok(f) = item.cast::<PyFloat>() {
-            Tok::Key(Value::from(f.value()))
+            if !item.is_exact_instance_of::<PyFloat>()
+                && item.is_instance(classes::wide_float(item.py())?)?
+            {
+                // A key past the range of a double, named by its exact number.
+                let text: String = item.getattr("exact")?.extract()?;
+                match oneyaml::from_str::<Value>(&text) {
+                    Ok(v) => Tok::Key(v),
+                    Err(_) => return Err(PyKeyError::new_err(text)),
+                }
+            } else {
+                Tok::Key(Value::from(f.value()))
+            }
         } else if item.is_none() {
             Tok::Key(Value::Null)
         } else {
@@ -127,6 +138,22 @@ fn tokens(path: &Bound<'_, PyAny>) -> PyResult<Vec<Tok>> {
         });
     }
     Ok(out)
+}
+
+/// `key` as built from `node`, or the exact number where a double cannot hold it.
+fn exact_key<'py>(key: Bound<'py, PyAny>, node: NodeRef<'_>) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(f) = key.cast::<PyFloat>() {
+        let f = f.value();
+        if (f.is_infinite() || f == 0.0)
+            && let Ok(Value::Number(n)) = node.resolved().deserialize::<Value>()
+        {
+            let text = n.to_string();
+            if is_out_of_range(f, &text) {
+                return classes::wide_float(key.py())?.call1((f, text));
+            }
+        }
+    }
+    Ok(key)
 }
 
 /// Why a path did not lead to a node.
@@ -1411,7 +1438,7 @@ impl Handle {
                         .call1((key, i64::MAX, i64::MAX))?
                         .get_item(0)?;
                 }
-                out.append(key)?;
+                out.append(exact_key(key, k)?)?;
             }
             drop(b);
             self.remember(py, d, &snap, w.nodes);
@@ -1646,7 +1673,7 @@ impl Handle {
                                         .call1((key, i64::MAX, i64::MAX))?
                                         .get_item(0)?;
                                 }
-                                out.append(key)?;
+                                out.append(exact_key(key, k)?)?;
                             }
                         }
                     }

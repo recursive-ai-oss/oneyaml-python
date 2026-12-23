@@ -25,7 +25,7 @@ from test_compat_pyyaml import outcome, same
 
 yaml = pytest.importorskip("yaml")
 
-KIT = os.environ.get("ONEYAML_KIT")
+CONFORMANCE_DIR = os.environ.get("ONEYAML_CONFORMANCE_DIR")
 
 
 def _native():
@@ -105,8 +105,8 @@ HAND_MADE = [
 def _corpus():
     texts = [(f"hand-made {i}", t) for i, t in enumerate(HAND_MADE)]
     texts += [(f"generated {i}", t) for i, t in enumerate(tagged_documents(120))]
-    if KIT:
-        root = pathlib.Path(KIT) / "suites"
+    if CONFORMANCE_DIR:
+        root = pathlib.Path(CONFORMANCE_DIR) / "suites"
         files = sorted(glob.glob(f"{root}/yaml-test-suite/data-*/**/in.yaml", recursive=True))
         files += sorted(glob.glob(f"{root}/own/cases/*/*/input.yaml"))
         for f in files:
@@ -155,7 +155,7 @@ def test_native_events_compose_the_nodes_the_pure_parser_does():
             continue
         mismatched.append((name, a, b))
     assert not mismatched, mismatched[:3]
-    if KIT:
+    if CONFORMANCE_DIR:
         assert listed_seen == KNOWN
 
 

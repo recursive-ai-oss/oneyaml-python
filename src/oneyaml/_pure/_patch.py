@@ -138,7 +138,7 @@ class Patcher:
 
     def read(self, tokens: list[str]) -> Any:
         loc = E.locate(self.doc, tokens)
-        return T.value_of(self.doc, loc.row, self.limits)
+        return T.value_of(self.doc, loc.row, self.limits, read=T.exact_scalar)
 
     def charge(self, loc: E.Loc) -> None:
         """A copy writes out what aliases stand for: charge it to the byte budget."""
@@ -202,8 +202,7 @@ class Patcher:
     def copy(self, src: list[str], dst: list[str]) -> None:
         loc = E.locate(self.doc, src)
         self.charge(loc)
-        value = T.value_of(self.doc, loc.row, self.limits)
-        self.add(dst, value)
+        self.add(dst, T.value_of(self.doc, loc.row, self.limits, read=T.exact_scalar))
 
     def move(self, src: list[str], dst: list[str]) -> None:
         doc = self.doc
@@ -216,7 +215,7 @@ class Patcher:
         if loc.alias:
             raise E.refuse("refused-alias", "the path goes through an alias")
         self.charge(loc)
-        value = T.value_of(doc, loc.row, self.limits)
+        value = T.value_of(doc, loc.row, self.limits, read=T.exact_scalar)
         first = loc.key if loc.key >= 0 else loc.row
         E.check_anchors_free(doc, first, loc.row + doc.sz[loc.row], None)
         # both parents mappings, and the destination not above the source: write first, so the

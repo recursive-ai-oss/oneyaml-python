@@ -20,7 +20,7 @@ from typing import Any
 from .._errors import PatchError, YAMLError, make_error
 from .._limits import _NONE
 from .._styles import styled
-from .._types import FrozenMapping, Tagged
+from .._types import FrozenMapping, Tagged, WideFloat
 from . import _bounds as B
 from . import _comments as C
 from . import _construct, _prepare
@@ -51,7 +51,7 @@ def _tokens(path: Any) -> list:
             out[i] = str.__str__(t)
         elif isinstance(t, int) and type(t) is not bool:
             out[i] = int.__add__(t, 0)
-        elif isinstance(t, float):
+        elif isinstance(t, float) and type(t) is not WideFloat:
             out[i] = float.__mul__(t, 1.0)
     return out
 
@@ -182,7 +182,9 @@ class Handle:
         digits = self._p.limits._native[8]
         cap = None if digits >= _NONE else digits
         try:
-            return [T.key_value(doc, k, cap) for k, _v in E.members(doc, r)]
+            charged = [0, 0]  # one alias budget for the whole list, as for one read
+            limits = self._p.limits
+            return [T.key_value(doc, k, cap, limits, charged) for k, _v in E.members(doc, r)]
         except T._Fail as exc:
             raise self._error(doc, exc) from None
 
@@ -612,7 +614,7 @@ class Handle:
                 if v == -1:
                     raise KeyError(tok)
                 try:
-                    out.append(T.key_value(doc, kr, None))
+                    out.append(T.key_value(doc, kr, None, self._p.limits))
                 except T._Fail as exc:
                     raise self._error(doc, exc) from None
                 row = v

@@ -139,7 +139,10 @@ def tagged_scalar(tag: str, v: str, cap: int | None, wide: dict[int, float]) -> 
                 n = len(m[1]) - (m[1][0] in "+-")
                 if cap is not None and n > cap:
                     raise _too_long(n, cap)
-                return float(m[1])
+                x = float(m[1])
+                if x in (INF, NINF):
+                    _note_range(x, m[1], wide)
+                return x
             r = number(v, cap, wide)
             if type(r) is float:
                 return r

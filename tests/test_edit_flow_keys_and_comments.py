@@ -67,7 +67,7 @@ AGREED = {
 }
 
 # Cases the native backend gets wrong today (the engine refuses the edit as one that would not
-# read back). Each is listed in NATIVE_DOCUMENT_DEVIATIONS in conftest.py with its kit case.
+# read back). Each is listed in NATIVE_DOCUMENT_DEVIATIONS in conftest.py with its conformance case.
 PURE_FIRST = {
     "set a flow key that has a colon and no value": (
         "{a: 1, b:, c: 3}\n",

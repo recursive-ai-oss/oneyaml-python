@@ -24,8 +24,8 @@ from typing import Any
 
 from .._errors import YAMLError, make_error
 from .._hashes import FREE, MESSAGE, colliding_key, tagged_collides
-from .._limits import _NONE
-from .._types import FrozenMapping, Tagged, freeze
+from .._limits import _NONE, Limits
+from .._types import FrozenMapping, Tagged, WideFloat, freeze
 from ._construct import parse as read
 from ._decode import detect
 from ._parser import (
@@ -625,12 +625,25 @@ def strict_eq(a: Any, b: Any) -> bool:
     return True
 
 
-def key_value(doc: Doc, row: int, cap: int | None = None) -> Any:
-    """The Python value of a key row: scalars as they read, collections frozen."""
+def key_value(
+    doc: Doc,
+    row: int,
+    cap: int | None = None,
+    limits: Any = None,
+    charged: list[int] | None = None,
+) -> Any:
+    """The Python value of a key row: scalars as they read, collections frozen. Aliases inside
+    a key are charged to the budgets of ``limits``."""
     row = follow(doc, row)
     if doc.kind[row] == K_SCALAR:
-        return scalar_value(doc, row, cap)
-    v = _walk(doc, row, cap, {}, {}, None)
+        # ``exact_scalar`` written out: this runs once for every key of a listing.
+        wide: dict[int, float] = {}
+        v = scalar_value(doc, row, cap, wide)
+        return WideFloat(v, doc.val[row]) if wide else v
+    if K_ALIAS in doc.kind[row : row + doc.sz[row]]:
+        v = value_of(doc, row, limits or _DEFAULT_LIMITS, charged)
+    else:
+        v = _walk(doc, row, cap, {}, {}, None)
     # The same bound as a load: a key nested deeper could not be compared or hashed safely.
     from ._construct import KEY_DEPTH, _measure
 
@@ -667,6 +680,8 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
     collection = isinstance(tok, (tuple, FrozenMapping)) or (
         isinstance(tok, Tagged) and not isinstance(tok.value, str)
     )
+    # A float names only a key of its own range: ``inf`` is ``.inf``, never ``1e400``.
+    read = exact_scalar if isinstance(tok, float) else scalar_value
     while j < end:
         v = j + sz[j]
         t = follow(doc, j)
@@ -681,7 +696,7 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
                     hits.append((v, j))
         elif k == K_SCALAR:
             try:
-                kv = scalar_value(doc, t, None)
+                kv = read(doc, t, None, {})
             except (Fail, _Fail, ValueError):
                 kv = _NOPE
             if type(kv) is type(tok) and strict_eq(kv, tok):
@@ -693,6 +708,8 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
 
 
 _NOPE = object()
+
+_DEFAULT_LIMITS = Limits()
 
 
 _INDEX = re.compile(r"0|[1-9][0-9]*\Z").match
@@ -749,6 +766,14 @@ def scalar_value(doc: Doc, row: int, cap: int | None, wide: dict | None = None) 
         return _tagged_scalar(tag, v, cap, wide)  # type: ignore[arg-type]
     except Fail as exc:
         raise _Fail(exc.message, exc.category, doc.st[row]) from None
+
+
+def exact_scalar(doc: Doc, row: int, cap: int | None, wide: dict) -> Any:
+    """``scalar_value``, with a float a double cannot hold kept as the number it is."""
+    v = scalar_value(doc, row, cap, wide)
+    if type(v) is float and id(v) in wide:
+        return WideFloat(v, doc.val[row])
+    return v
 
 
 def collection_tag(tag: str, v: Any, is_map: bool, doc: Doc, row: int) -> Any:
@@ -837,7 +862,13 @@ def expansion(doc: Doc) -> tuple[list[int], list[int]]:
     return doc.exp
 
 
-def value_of(doc: Doc, row: int, limits: Any) -> Any:
+def value_of(
+    doc: Doc,
+    row: int,
+    limits: Any,
+    charged: list[int] | None = None,
+    read: Any = scalar_value,
+) -> Any:
     """The plain data a node stands for; an alias to a collection shares the object it names.
 
     Each alias is charged to the alias budgets for what a copy of it would hold, before anything
@@ -849,7 +880,7 @@ def value_of(doc: Doc, row: int, limits: Any) -> Any:
         if kind[row] == K_ALIAS:
             row = alias_map(doc)[row]
         if K_ALIAS not in kind:
-            return _walk(doc, row, cap, {}, {}, None)
+            return _walk(doc, row, cap, {}, {}, None, None, read)
         am = alias_map(doc)
         nodes, size = expansion(doc)
         budget = (max(nf * len(kind), nfl), max(bf * len(doc.text), bfl), nodes, size)
@@ -869,18 +900,19 @@ def value_of(doc: Doc, row: int, limits: Any) -> Any:
                         seen.add(t)
                         need.add(t)
                         todo.append(t)
-        charged = [0, 0]
+        if charged is None:
+            charged = [0, 0]
         for t in sorted(need):
             if t not in built:  # an earlier target held it: keep that one, so sharing holds
-                built[t] = _walk(doc, t, cap, built, am, budget, charged)
-        return _walk(doc, row, cap, built, am, budget, charged)
+                built[t] = _walk(doc, t, cap, built, am, budget, charged, read)
+        return _walk(doc, row, cap, built, am, budget, charged, read)
     except _Fail as exc:
         exc = _first_fault(doc, row, exc)
         line, col = linecol(doc.text, exc.offset)
         raise make_error(exc.message, exc.category, line, col, exc.offset) from None
 
 
-def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
+def _walk(doc, root, cap, built, am, budget, charged=None, read=scalar_value):  # noqa: C901
     kind = doc.kind
     sz = doc.sz
     tags = doc.tag
@@ -914,7 +946,7 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
             break
         k = kind[r]
         if k == K_SCALAR:
-            out.append(scalar_value(doc, r, cap, wide))
+            out.append(read(doc, r, cap, wide))
             r += 1
         elif k == K_ALIAS:
             t = am[r]
@@ -925,7 +957,7 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
             if charged[1] > budget[1]:
                 raise _Fail("alias expansion exceeds the byte limit", "limit", doc.st[r])
             if kind[t] == K_SCALAR:
-                out.append(scalar_value(doc, t, cap, wide))
+                out.append(read(doc, t, cap, wide))
             else:
                 out.append(built[t])
             r += 1

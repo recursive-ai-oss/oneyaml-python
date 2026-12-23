@@ -2,9 +2,9 @@
 
 The comparison tests need PyYAML (a development dependency) and run every document through
 both of our backends. Where this library intentionally answers differently, the difference is
-named: ``pyyaml_differences.json`` for the yaml-test-suite and the kit's own cases (read from
-the kit checkout named by ``ONEYAML_KIT``), and the rules in ``_generated_difference`` for the
-generated scalars.
+named: ``pyyaml_differences.json`` for the yaml-test-suite and the suite's own cases (read from
+the conformance suite checkout named by ``ONEYAML_CONFORMANCE_DIR``), and the rules in
+``_generated_difference`` for the generated scalars.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from pyyaml_corpus import documents, scalars
 yaml = pytest.importorskip("yaml")
 
 HERE = pathlib.Path(__file__).parent
-KIT = os.environ.get("ONEYAML_KIT")
+CONFORMANCE_DIR = os.environ.get("ONEYAML_CONFORMANCE_DIR")
 
 
 def same(a, b) -> bool:
@@ -766,8 +766,8 @@ def test_generated_scalars_agree_between_backends():
         )
 
 
-def _kit_cases():
-    root = pathlib.Path(KIT)
+def _conformance_cases():
+    root = pathlib.Path(CONFORMANCE_DIR)
     suites = root / "suites"
     for p in sorted(suites.glob("yaml-test-suite/data-*/**/in.yaml")):
         rel = p.parent.relative_to(suites / "yaml-test-suite").as_posix().split("/", 1)[1]
@@ -778,12 +778,15 @@ def _kit_cases():
         yield "own/" + p.parent.relative_to(suites / "own/cases").as_posix(), p
 
 
-@pytest.mark.skipif(not KIT, reason="set ONEYAML_KIT to the kit checkout to run the corpus")
-def test_kit_corpus_matches_pyyaml(api):
+@pytest.mark.skipif(
+    not CONFORMANCE_DIR,
+    reason="set ONEYAML_CONFORMANCE_DIR to the conformance suite checkout to run the corpus",
+)
+def test_conformance_corpus_matches_pyyaml(api):
     listed = json.loads((HERE / "pyyaml_differences.json").read_text())
     seen = set()
     compared = equal = both_error = 0
-    for cid, path in _kit_cases():
+    for cid, path in _conformance_cases():
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:

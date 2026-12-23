@@ -56,7 +56,7 @@ class Tagged:
         return f"Tagged({self.tag!r}, {self.value!r})"
 
     def __reduce__(self):
-        return (Tagged, (self.tag, self.value))
+        return (Tagged, tagged_parts(self))
 
 
 class FrozenMapping(Mapping):
@@ -103,7 +103,109 @@ class FrozenMapping(Mapping):
         return f"FrozenMapping({self._items!r})"
 
     def __reduce__(self):
-        return (FrozenMapping, (self._items,))
+        return (FrozenMapping, (frozen_entries(self),))
+
+
+class WideFloat(float):
+    """A float with more range or precision than a double holds (``1e400``, ``1e-400``), as a
+    mapping key.
+
+    As a double it is ``inf``, ``-inf`` or zero, but it is its own key: ``1e400``, ``2e400`` and
+    ``.inf`` are three keys of one mapping. It therefore equals only the same number, and
+    ``exact`` holds that number in scientific notation, which is how it is written back.
+    """
+
+    __slots__ = ("exact",)
+    exact: str
+
+    def __new__(cls, value: float, text: str) -> WideFloat:
+        self = float.__new__(cls, value)
+        self.exact = _scientific(text)
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        return type(other) is WideFloat and other.exact == self.exact
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    def __hash__(self) -> int:
+        return hash(self.exact)
+
+    def __reduce__(self) -> tuple:
+        return (WideFloat, (float.__float__(self), self.exact))
+
+
+def _scientific(text: str) -> str:
+    """A non-zero decimal number as ``d.ddde+n``, worked out on the text: the exponent may be
+    past what any numeric type takes."""
+    sign = "-" if text.startswith("-") else ""
+    mantissa, _, exponent = text.lstrip("+-").lower().partition("e")
+    whole, _, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    zeros = len(whole) + len(fraction) - len(digits)
+    digits = digits.rstrip("0")
+    power = big_int(exponent or "0") + len(whole) - 1 - zeros
+    plus = "+" if power >= 0 else ""
+    return f"{sign}{digits[0]}.{digits[1:] or '0'}e{plus}{int_text(power)}"
+
+
+# The deepest a mapping key may nest.
+_KEY_DEPTH = 200
+_KEY_LEAVES = frozenset({str, int, float, bool, type(None), WideFloat})
+
+
+def plain_key(key: Any) -> Any:
+    """``key`` as the plain value it holds, a subclass of a key type read by its base value.
+
+    Looking a key up hashes, compares and formats it, and a subclass may run any code in those
+    methods; a document converts its keys with this before it takes its lock. Objects of other
+    types are returned as they are, for the lookup to refuse."""
+    if type(key) in _KEY_LEAVES:
+        return key
+    out: list[Any] = []
+    # (value, None, depth) converts a value; (kind, count, depth) joins the last ``count``.
+    work: list[tuple[Any, int | None, int]] = [(key, None, 0)]
+    while work:
+        x, count, depth = work.pop()
+        if count is not None:
+            parts = out[len(out) - count :]
+            del out[len(out) - count :]
+            if x is Tagged:
+                out.append(Tagged(*parts))
+            elif x is FrozenMapping or x is dict:
+                out.append(x(dict(zip(parts[::2], parts[1::2], strict=True))))
+            else:
+                out.append(x(parts))
+            continue
+        t = type(x)
+        if t in _KEY_LEAVES:
+            out.append(x)
+        elif issubclass(t, str):
+            out.append(str.__add__(x, ""))
+        elif issubclass(t, int):
+            out.append(int.__add__(x, 0))
+        elif issubclass(t, float):
+            out.append(float.__mul__(x, 1.0))
+        elif issubclass(t, (tuple, list, dict, FrozenMapping, Tagged)):
+            if depth > _KEY_DEPTH:
+                raise TypeError(f"a mapping key nests deeper than {_KEY_DEPTH} levels")
+            kind: Any
+            if issubclass(t, Tagged):
+                kind, parts = Tagged, list(tagged_parts(x))
+            elif issubclass(t, (dict, FrozenMapping)):
+                kind = dict if issubclass(t, dict) else FrozenMapping
+                entries = x if kind is dict else frozen_entries(x)
+                parts = [part for entry in dict.items(entries) for part in entry]
+            elif issubclass(t, tuple):
+                kind, parts = tuple, list(tuple.__iter__(x))
+            else:
+                kind, parts = list, list(list.__iter__(x))
+            work.append((kind, len(parts), depth))
+            work.extend((part, None, depth + 1) for part in reversed(parts))
+        else:
+            out.append(x)
+    return out[0]
 
 
 _MISSING = object()

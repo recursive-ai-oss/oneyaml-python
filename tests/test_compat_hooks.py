@@ -19,7 +19,7 @@ import pytest
 import oneyaml.compat.pyyaml as cy
 from hook_corpus import PROGRAMS, SUBCLASS_PROGRAMS, tagged_documents
 from oneyaml import _api
-from test_compat_pyyaml import KIT, outcome, pyyaml_loader, same
+from test_compat_pyyaml import CONFORMANCE_DIR, outcome, pyyaml_loader, same
 
 yaml = pytest.importorskip("yaml")
 
@@ -832,8 +832,8 @@ def _corpus_texts():
     from pyyaml_corpus import documents, scalars
 
     out = []
-    if KIT:
-        root = pathlib.Path(KIT) / "suites"
+    if CONFORMANCE_DIR:
+        root = pathlib.Path(CONFORMANCE_DIR) / "suites"
         paths = sorted(root.glob("yaml-test-suite/data-*/**/in.yaml"))
         paths += [
             p

@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .._styles import StyledDict, StyledList, StyledStr
-from .._types import Tagged
+from .._types import Tagged, WideFloat
 from ._resolve import KEYWORDS, NUMBER_START, WORD_START
 from ._resolve import number as _number
 
@@ -94,6 +94,8 @@ def tag_text(tag: str) -> str:
 
 
 def float_text(v: float) -> str:
+    if type(v) is WideFloat:
+        return v.exact
     if v != v:
         return ".nan"
     if math.isinf(v):
@@ -126,7 +128,7 @@ def scalar_inline(
         s = str(int(v))
         return s, ":", s
     if isinstance(v, float):
-        s = float_text(float(v))
+        s = float_text(v if t is WideFloat else float(v))
         return s, ":", s
     if isinstance(v, (bytes, bytearray, memoryview)):
         s = base64.b64encode(bytes(v)).decode("ascii")

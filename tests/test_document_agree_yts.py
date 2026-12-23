@@ -1,9 +1,9 @@
 """The native and pure backends agree on where every node of every yaml-test-suite input is and
 on the comment it owns, as parsed and after a few seeded edits.
 
-Needs the kit checkout named by ``ONEYAML_KIT``. The ``style`` of a flow mapping with a single
-pair is left out: the two backends call it differently (a known difference that has nothing to
-do with positions or comments)."""
+Needs the conformance suite checkout named by ``ONEYAML_CONFORMANCE_DIR``. The ``style`` of a
+flow mapping with a single pair is left out: the two backends call it differently (a known
+difference that has nothing to do with positions or comments)."""
 
 import importlib
 import os
@@ -17,8 +17,8 @@ from oneyaml import Limits
 
 pytestmark = pytest.mark.native_only
 
-KIT = os.environ.get("ONEYAML_KIT")
-ROOT = pathlib.Path(KIT) / "suites" / "yaml-test-suite" if KIT else None
+CONFORMANCE_DIR = os.environ.get("ONEYAML_CONFORMANCE_DIR")
+ROOT = pathlib.Path(CONFORMANCE_DIR) / "suites" / "yaml-test-suite" if CONFORMANCE_DIR else None
 FILES = sorted(ROOT.glob("data-*/**/in.yaml")) if ROOT and ROOT.is_dir() else []
 LIMITS = Limits()
 CAP = 1500  # nodes compared per document
@@ -107,7 +107,10 @@ def _edit(hn, hp, rng):
     return True
 
 
-@pytest.mark.skipif(not FILES, reason="set ONEYAML_KIT to the kit checkout to run the corpus")
+@pytest.mark.skipif(
+    not FILES,
+    reason="set ONEYAML_CONFORMANCE_DIR to the conformance suite checkout to run the corpus",
+)
 def test_backends_agree_on_locate_and_comments_over_the_whole_suite():
     native = importlib.import_module("oneyaml._native")
     pure = importlib.import_module("oneyaml._pure")

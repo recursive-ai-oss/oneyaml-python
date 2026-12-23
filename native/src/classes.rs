@@ -11,6 +11,7 @@ static MAKE_PATCH_ERROR: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static TAGGED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static FROZEN_MAPPING: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static FREEZE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static WIDE_FLOAT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static INT_TEXT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static TAGGED_PARTS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static FROZEN_ENTRIES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
@@ -49,6 +50,11 @@ pub fn frozen_mapping<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> 
 
 pub fn freeze<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
     lookup(py, &FREEZE, "oneyaml._types", "freeze")
+}
+
+/// The float subclass of a mapping key that a double cannot hold.
+pub fn wide_float<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    lookup(py, &WIDE_FLOAT, "oneyaml._types", "WideFloat")
 }
 
 pub fn big_int<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {

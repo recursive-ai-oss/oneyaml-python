@@ -1,7 +1,8 @@
 """The ruamel compat module against ruamel.yaml itself.
 
-The kit comparisons need ruamel.yaml (a development dependency) and the kit checkout named by
-``ONEYAML_KIT``; the generated-scalar comparison runs everywhere ruamel.yaml is installed.
+The conformance comparisons need ruamel.yaml (a development dependency) and a checkout of the
+conformance suite, named by ``ONEYAML_CONFORMANCE_DIR``; the generated-scalar comparison runs
+everywhere ruamel.yaml is installed.
 Differences are pinned: a listed difference must still be one, every other case must agree.
 """
 
@@ -22,11 +23,11 @@ from oneyaml.compat.ruamel import YAML
 from pyyaml_corpus import scalars
 from ruamel_corpus import (
     FEATURES,
+    conformance_cases,
     edit_outcome,
     edit_scripts,
     feature_difference,
     feature_edit,
-    kit_cases,
     lc_difference,
     load_difference,
     same,
@@ -35,7 +36,7 @@ from ruamel_corpus import (
 ruamel = pytest.importorskip("ruamel.yaml")
 
 HERE = pathlib.Path(__file__).parent
-KIT = os.environ.get("ONEYAML_KIT")
+CONFORMANCE_DIR = os.environ.get("ONEYAML_CONFORMANCE_DIR")
 
 
 @pytest.fixture(autouse=True)
@@ -85,9 +86,11 @@ def test_generated_scalars_read_as_ruamel_reads_them(api, typ):
     assert not odd, odd[:10]
 
 
-# ---- the kit's cases -----------------------------------------------------------------------------
+# ---- the conformance cases ----------------------------------------------------------------------
 
-needs_kit = pytest.mark.skipif(not KIT, reason="set ONEYAML_KIT to the kit checkout")
+needs_conformance = pytest.mark.skipif(
+    not CONFORMANCE_DIR, reason="set ONEYAML_CONFORMANCE_DIR to the conformance suite checkout"
+)
 
 
 def _text(path):
@@ -97,13 +100,13 @@ def _text(path):
         return None
 
 
-@needs_kit
+@needs_conformance
 @pytest.mark.parametrize("typ", ["safe", "rt"])
-def test_kit_cases_read_as_ruamel_reads_them(api, typ):
+def test_conformance_cases_read_as_ruamel_reads_them(api, typ):
     listed = json.loads((HERE / "ruamel_differences.json").read_text())
     seen = set()
     compared = 0
-    for cid, path in kit_cases(KIT, reference_load=True):
+    for cid, path in conformance_cases(CONFORMANCE_DIR, reference_load=True):
         text = _text(path)
         if text is None:
             continue
@@ -119,11 +122,11 @@ def test_kit_cases_read_as_ruamel_reads_them(api, typ):
     assert seen == {k for k, v in listed.items() if k.startswith(typ + ":") and api.name in v}
 
 
-@needs_kit
-def test_kit_cases_round_trip_byte_for_byte(api):
+@needs_conformance
+def test_conformance_cases_round_trip_byte_for_byte(api):
     n = 0
-    for cid, path in kit_cases(KIT):
-        raw = path.read_bytes()  # bytes: the kit has UTF-16 and byte-order-mark cases
+    for cid, path in conformance_cases(CONFORMANCE_DIR):
+        raw = path.read_bytes()  # bytes: the suite has UTF-16 and byte-order-mark cases
         try:
             y = YAML()
             docs = list(y.load_all(raw))
@@ -138,12 +141,12 @@ def test_kit_cases_round_trip_byte_for_byte(api):
     assert n > 600
 
 
-@needs_kit
-def test_kit_cases_edited_by_script_read_back_as_the_edited_data(api):
+@needs_conformance
+def test_conformance_cases_edited_by_script_read_back_as_the_edited_data(api):
     gaps = json.loads((HERE / "ruamel_edit_gaps.json").read_text())
     seen = set()
     counts = {"ok": 0, "refused": 0}
-    for cid, path in kit_cases(KIT):
+    for cid, path in conformance_cases(CONFORMANCE_DIR):
         text = _text(path)
         if text is None:
             continue
@@ -169,8 +172,8 @@ def test_kit_cases_edited_by_script_read_back_as_the_edited_data(api):
 
 
 def _feature_cases(api):
-    """The kit inputs both libraries load alike into a collection."""
-    for cid, path in kit_cases(KIT, reference_load=True):
+    """The conformance inputs both libraries load alike into a collection."""
+    for cid, path in conformance_cases(CONFORMANCE_DIR, reference_load=True):
         text = _text(path)
         # The large inputs are about size, not these features, and take both libraries minutes.
         if text is None or len(text) > 20_000:
@@ -187,9 +190,9 @@ def _feature_cases(api):
             yield cid, text, data
 
 
-@needs_kit
+@needs_conformance
 @pytest.mark.slow
-def test_kit_cases_with_inserts_styles_and_comments_differ_from_ruamel_only_as_listed(api):
+def test_conformance_cases_with_inserts_styles_and_comments_differ_from_ruamel_only_as_listed(api):
     listed = json.loads((HERE / "ruamel_differences.json").read_text())
     found = {}
     count = 0

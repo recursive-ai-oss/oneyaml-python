@@ -265,23 +265,38 @@ def _write_docs(
             if isinstance(o, node):
                 objs = [x.to_python() if isinstance(x, node) else x for x in objs]
                 break
-    try:
-        return _impl.dump(objs, opts, multi)
-    except TypeError as exc:
-        if refused_wrapper(exc):
-            # Style hints are written by the pure writer, on either backend.
-            from ._pure import dump as hinted_dump
+    write = _impl.dump
+    hinted = copied = False
+    while True:
+        try:
+            return write(objs, opts, multi)
+        except TypeError as exc:
+            if not hinted and refused_wrapper(exc):
+                # Style hints are written by the pure writer, on either backend.
+                from ._pure import dump as write
 
-            if FROZENDICT is not None:
+                hinted = True
+            elif not copied and _needs_copy(str(exc), node):
+                # The writers know plain data and the library's own immutable mapping. A
+                # document or view inside another value, and the built-in immutable mapping
+                # of newer Pythons, are replaced by plain copies, but only once one is found,
+                # so other values pay nothing.
                 objs = [convert(o, None, False, node) for o in objs]
-            return hinted_dump(objs, opts, multi)
-        if FROZENDICT is None:
-            raise
-        # The writers know the library's own immutable mapping; the built-in one of newer
-        # Pythons is copied to a dict only when one is found, so other values pay nothing.
-        if "frozendict" not in str(exc):
-            raise
-    return _impl.dump([convert(o, None, False, node) for o in objs], opts, multi)
+                copied = True
+            else:
+                raise
+
+
+# The names the writers refuse a view of a document by.
+_VIEWS = tuple(
+    f"type {name} is not YAML serializable" for name in ("Document", "MappingView", "SequenceView")
+)
+
+
+def _needs_copy(message: str, node: type | None) -> bool:
+    if FROZENDICT is not None and "frozendict" in message:
+        return True
+    return node is not None and message.endswith(_VIEWS)
 
 
 def dumps(
@@ -306,9 +321,8 @@ def dumps(
     override (a ``str`` subclass as its text, ``bytes``, ``bytearray`` and ``memoryview`` as
     their raw bytes, a mapping's ``items()`` entries unpacked as ``key, value = entry`` does).
     A :class:`Document` or a view of one is written as its current value (comments and layout
-    are not kept; ``str(doc)`` is the text with them); inside other values, a document or view
-    is written only when ``default`` or ``sort_keys`` is given. Layout only changes with the
-    options:
+    are not kept; ``str(doc)`` is the text with them), on its own or inside another value.
+    Layout only changes with the options:
 
     Args:
         indent: spaces per nesting level in block style, 1 to 16.

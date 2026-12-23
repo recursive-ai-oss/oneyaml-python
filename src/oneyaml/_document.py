@@ -27,7 +27,7 @@ from typing import IO, Any, NamedTuple
 from . import _api, _styles
 from ._errors import PatchError, YAMLError
 from ._limits import Limits
-from ._types import FrozenMapping, Tagged
+from ._types import FrozenMapping, Tagged, plain_key
 
 __all__ = [
     "Document",
@@ -440,6 +440,8 @@ class _Node:
             if self._kind() != "sequence":
                 raise TypeError("only a sequence can be sliced")
             return [self[i] for i in range(*key.indices(len(self)))]
+        if type(key) not in _PLAIN:
+            key = plain_key(key)
 
         def read() -> Any:
             tick = self._core.tick
@@ -452,6 +454,8 @@ class _Node:
     def __setitem__(self, key: Any, value: Any) -> None:
         if isinstance(key, slice):
             raise TypeError("slice assignment is not supported")
+        if type(key) not in _PLAIN:
+            key = plain_key(key)
         value = _prepared(self._core, value)
         with self._core.lock:
             path: tuple = ()
@@ -483,6 +487,8 @@ class _Node:
         above one that does not start its line) is a :class:`YAMLError` and nothing changes."""
         if isinstance(key, slice):
             raise TypeError("a comment belongs to one entry, not to a slice")
+        if type(key) not in _PLAIN:
+            key = plain_key(key)
         changes: dict[str, Any] = {}
         if above is not _UNCHANGED:
             lines = [] if above is None else above
@@ -505,6 +511,8 @@ class _Node:
     def __delitem__(self, key: Any) -> None:
         if isinstance(key, slice):
             raise TypeError("slice deletion is not supported")
+        if type(key) not in _PLAIN:
+            key = plain_key(key)
         with self._core.lock:
             kind = ""
             path: tuple[Any, ...] = ()
@@ -555,11 +563,14 @@ class _Node:
             yield item
 
     def __contains__(self, key: Any) -> bool:
+        # A sequence compares its items with ``key`` as given, outside the lock.
+        name = key if type(key) in _PLAIN else plain_key(key)
+
         def read() -> bool | None:
             kind = self._kind()
             h = self._h()
             if kind == "mapping":
-                path = (*self._path, _token(key))
+                path = (*self._path, _token(name))
                 try:
                     h.kind(self._d, list(path))
                 except (KeyError, IndexError):
@@ -655,7 +666,7 @@ class MappingView(_Node, MutableMapping):
     def clear(self) -> None:
         # The keys are read once; each entry is then removed by name.
         with self._core.lock:
-            for key in self._h().keys(self._d, list(self._path)):
+            for key in _steady(self._core, lambda: self._h().keys(self._d, list(self._path))):
                 del self[key]
 
     def insert(self, index: int, key: Any, value: Any) -> None:
@@ -664,7 +675,8 @@ class MappingView(_Node, MutableMapping):
         already has is a :class:`YAMLError` (``duplicate-key``); nothing moves."""
         if isinstance(index, bool) or not isinstance(index, int):
             raise TypeError(f"a position must be an integer, not {type(index).__name__}")
-        key = _token(key)
+        index = int.__add__(index, 0)
+        key = _token(plain_key(key))
         pure = isinstance(key, _PURE_KEYS)
         value = _prepared(self._core, value, pure=pure)
         with self._core.lock:
@@ -713,6 +725,8 @@ class SequenceView(_Node, MutableSequence):
         return _Node.__eq__(self, other)
 
     def insert(self, index: int, value: Any) -> None:
+        if isinstance(index, int):
+            index = int.__add__(index, 0)
         value = _prepared(self._core, value)
         with self._core.lock:
             at = 0
@@ -782,6 +796,7 @@ class _Documents(Sequence):
             return [Document(self._core, i, ()) for i in range(*index.indices(n))]
         if isinstance(index, bool) or not isinstance(index, int):
             raise TypeError("document indices must be integers")
+        index = int.__add__(index, 0)
         if index < 0:
             index += n
         if not 0 <= index < n:
@@ -864,7 +879,12 @@ class Document(_Node):
         """The value at an RFC 6901 pointer (``"/spec/containers/0/image"``): plain data for a
         scalar, a view for a collection. A missing path raises ``KeyError`` or ``IndexError``."""
         _check_pointer(pointer)
+        pointer = str.__str__(pointer)
         d = self._d if document is None else document
+        if isinstance(d, int):
+            d = int.__add__(d, 0)
+        if document is not None:
+            document = d
         node = Document(self._core, d, ())
         if document is not None and not 0 <= d < self._core.h.count():
             raise IndexError("document index out of range")
@@ -896,8 +916,10 @@ class Document(_Node):
         d = self._d if document is None else document
         if isinstance(d, bool) or not isinstance(d, int):
             raise TypeError(f"document must be an integer, not {type(d).__name__}")
+        d = int.__add__(d, 0)
         if isinstance(path, str):
             _check_pointer(path)
+            path = str.__str__(path)
             steps = None
         else:
             if isinstance(path, (bytes, bytearray)) or not isinstance(path, Iterable):
@@ -906,18 +928,19 @@ class Document(_Node):
                 )
             # The caller's own iterable is read, and its keys checked, before the stream's
             # lock is taken: nothing of theirs runs while another thread waits for it.
-            steps = [_token(key) for key in path]
+            steps = [_token(plain_key(key)) for key in path]
         h = self._core.h
-        with self._core.lock:
+
+        def read() -> Location:
             if not 0 <= d < h.count():
                 raise IndexError("document index out of range")
             # One walk down the document: a sequence step takes an index (a negative one counts
             # from the end), a mapping step the exact key.
-            if steps is None:
-                steps = list(h.resolve(d, path))
-            # One walk down the document: a sequence step takes an index (a negative one counts
-            # from the end), a mapping step the exact key.
-            return Location(*h.locate(d, steps))
+            at = list(h.resolve(d, path)) if steps is None else steps
+            return Location(*h.locate(d, at))
+
+        with self._core.lock:
+            return _steady(self._core, read)
 
     def patch(self, ops: Any, *, document: int | None = None) -> None:
         """Apply an RFC 6902 patch, all or nothing.
@@ -939,12 +962,15 @@ class Document(_Node):
         d = self._d if document is None else document
         if isinstance(d, bool) or not isinstance(d, int):
             raise TypeError(f"document must be an integer, not {type(d).__name__}")
+        d = int.__add__(d, 0)
         if d < 0:
             raise PatchError(f"the stream has no document {d}", category="patch-path")
         if isinstance(patch, _Node):
             patch = patch.to_python()
         core = self._core
-        if not isinstance(patch, str):
+        if isinstance(patch, str):
+            patch = str.__str__(patch)
+        else:
             plain = type(patch) in _PLAIN
             patch = core.h.prepare(patch) if plain else _prepared(core, patch)
             if hasattr(patch, "hinted") and hasattr(core.h, "reload"):

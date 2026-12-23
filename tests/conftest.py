@@ -134,7 +134,7 @@ NATIVE_DOCUMENT_DEVIATIONS = {
         for test in tests
         for case in cases
     },
-    # The engine refuses this edit as one that would not read back. Kit case:
+    # The engine refuses this edit as one that would not read back. Conformance case:
     # own:edit/set-value-of-a-flow-key-with-an-empty-value
     (
         "test_edit_writes_the_exact_bytes_pure_first",
