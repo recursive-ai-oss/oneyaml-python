@@ -126,9 +126,13 @@ From ruamel.yaml 0.19.1; the module's differential tests compare it with that re
 
 - A document whose root is a scalar, or that is empty, has nothing to remember its text by (the
   loaded value is a plain `str`, `int` or `None`), so it is written from scratch.
-- An edit the document cannot make, such as removing an anchor that an alias still uses, raises a
-  `oneyaml.YAMLError` with a `category` and writes nothing, where ruamel.yaml would write the
-  document with the alias expanded or reshaped.
+- A dump writes what the tree holds. When an anchored value is replaced or removed and an alias
+  still holds it, the anchor moves to the first such alias, or the old value is written out in
+  its place while another alias reads the new one.
+- An edit the document cannot make, such as adding a key to an implicit pair in a flow sequence,
+  raises a `oneyaml.YAMLError` with a `category` and writes nothing.
+- `yaml_set_anchor` follows ruamel.yaml: the anchor is written when the object is held in more
+  than one place, or with `always_dump=True`.
 - A comment set on a loaded tree is added to what the document holds: a comment before a key goes
   under the lines already above it, and only the document's start comment replaces the comment
   above its first entry (a header set apart by a blank line stays). It takes the column of its

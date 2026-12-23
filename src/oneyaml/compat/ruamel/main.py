@@ -39,9 +39,10 @@ Where this differs from ruamel.yaml 0.19.1 (intended; the differential test pins
   are text here; ruamel reads some as numbers and fails on others with a ``ValueError``.
 * A document whose root is a scalar, or that is empty, has nothing to remember its text by (the
   loaded value is a plain ``str``, ``int`` or ``None``): it is written from scratch.
-* An edit the document cannot make (removing an anchor an alias still uses, adding a key to
-  an implicit pair in a flow sequence) raises a ``oneyaml.YAMLError`` with a ``category`` and
-  writes nothing; ruamel would write the document with the alias expanded or reshaped.
+* A dump writes what the tree holds: when an anchored value is replaced or removed while an
+  alias still holds it, the anchor moves to that alias or the old value is written out.
+* An edit the document cannot make (adding a key to an implicit pair in a flow sequence)
+  raises a ``oneyaml.YAMLError`` with a ``category`` and writes nothing.
 * A comment set on a loaded tree is added to what the document holds; only the document's start
   comment replaces the comment above its first entry. It takes the column of its entry, not the
   ``indent`` or ``column`` asked for; blank lines in it are not written. A comment that has no
@@ -69,7 +70,7 @@ from typing import Any
 from ... import Limits, YAMLError, _api, parse
 from ..._limits import _NONE
 from ..._pure._decode import decode
-from . import _apply, _emit, _load
+from . import _anchors, _apply, _emit, _load
 from .comments import _Source
 from .error import ComposerError, ConstructorError, convert
 
@@ -359,6 +360,11 @@ class YAML:
 
             return dumps(docs[0], indent=lay.map_indent, explicit_start=lay.explicit_start), None
         parts = [_emit.render_document(v, lay, i == 0) for i, v in enumerate(docs)]
+        for i, root in enumerate(docs):
+            asked = _anchors.asked_anchors(root)
+            if any(write for _, _, write in asked):
+                doc = parse(parts[i], limits=Limits.none())
+                parts[i] = str(_anchors.write_anchors(doc, 0, asked, Limits.none()))
         return "".join(parts), None
 
     def _edit_loaded(self, docs: list[Any]) -> tuple[str, bytes] | None:
@@ -383,17 +389,29 @@ class YAML:
         else:
             doc = parse(src.raw, limits=src.limits)
         if src.changed:
-            self._apply(src, doc, docs)
+            doc = self._apply(src, doc, docs)
         return str(doc), bytes(doc)
 
-    def _apply(self, src: _Source, doc: Any, docs: list[Any]) -> None:
-        core = doc._core
-        h = core.h
+    def _apply(self, src: _Source, doc: Any, docs: list[Any]) -> Any:
+        """Write the tree ``docs`` into ``doc``; returns the document that holds the result."""
         fix = _load.might_need_fixups(src.raw)
         digits = src.limits.int_digits if src.limits.int_digits is not None else _NONE
-        for d, root in enumerate(docs):
+        aliases = ("*" if isinstance(src.raw, str) else b"*") in src.raw
+
+        def read(doc: Any, d: int) -> Any:
+            h = doc._core.h
             orig = h.value(d, [])
-            if fix:
-                orig = _load.fix_scalars(orig, h, d, digits)
-            _apply.edit_document(core, d, root, orig)
-            _apply.write_comments(core, d, root)
+            return _load.fix_scalars(orig, h, d, digits) if fix else orig
+
+        # Read once: an edit never makes an alias, and leaves the other documents as they are.
+        rows = _anchors.read_rows(doc) if aliases else None
+        for d, root in enumerate(docs):
+            orig = read(doc, d)
+            follow: set = set()
+            if rows is not None:
+                doc, follow = _anchors.settle_aliases(doc, d, rows[d], root, orig, src.limits)
+                orig = read(doc, d)
+            _apply.edit_document(doc._core, d, root, orig, follow)
+            _apply.write_comments(doc._core, d, root)
+            doc = _anchors.write_anchors(doc, d, _anchors.asked_anchors(root), src.limits)
+        return doc

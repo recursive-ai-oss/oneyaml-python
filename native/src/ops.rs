@@ -348,6 +348,25 @@ pub fn scalar_parts<'s>(
     }
 }
 
+/// `op`, the Core-schema reading of `text` in a lossless document, with a float a double cannot
+/// hold marked as a load marks it.
+pub fn mark_wide<'s>(op: Op<'s>, text: &str) -> Op<'s> {
+    let mark = |op: Op<'s>| match op {
+        Op::Float(f, at) if is_out_of_range(f, text) => Op::Num(Cow::Owned(text.to_owned()), 1, at),
+        op => op,
+    };
+    if !at_range_edge(&op) {
+        return op;
+    }
+    match op {
+        Op::Prop(mut p, at) => {
+            p.inner = mark(p.inner);
+            Op::Prop(p, at)
+        }
+        op => mark(op),
+    }
+}
+
 /// Whether the value is one an overflow or an underflow could have left behind.
 fn at_range_edge(op: &Op<'_>) -> bool {
     let op = match op {

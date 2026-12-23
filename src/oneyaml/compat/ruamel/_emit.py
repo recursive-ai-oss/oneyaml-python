@@ -389,7 +389,7 @@ def fast_ok(value: Any, lay: Layout) -> bool:
         n = stack.pop()
         if isinstance(n, dict):
             x = getattr(n, "_x", None)
-            if x is not None and (x.pending() or x.flow is not None):
+            if x is not None and (x.pending() or x.flow is not None or x.anchor):
                 return False
             kids: Any = n.values()
             for k in n:
@@ -397,7 +397,7 @@ def fast_ok(value: Any, lay: Layout) -> bool:
                     return False
         elif isinstance(n, list):
             x = getattr(n, "_x", None)
-            if x is not None and (x.pending() or x.flow is not None):
+            if x is not None and (x.pending() or x.flow is not None or x.anchor):
                 return False
             kids = n
         else:

@@ -48,6 +48,7 @@ from ._resolve import (
     NUMBER_START,
     WORD_START,
     Fail,
+    big_int,
     long_tag,
 )
 from ._resolve import number as _number
@@ -441,6 +442,17 @@ def _unaligned(kv: Any) -> Any:
     return kv
 
 
+def _exact(text: str) -> Any:
+    """The exact value of a finite float written as ``text``, which a double cannot hold: its
+    sign, its digits without the zeros around them, and the power of ten they are times."""
+    mantissa, _, power = text.lower().partition("e")
+    whole, _, fraction = mantissa.lstrip("+-").partition(".")
+    digits = (whole + fraction).lstrip("0")
+    kept = digits.rstrip("0")
+    exponent = big_int(power) if power else 0
+    return mantissa[:1] == "-", kept, exponent - len(fraction) + len(digits) - len(kept)
+
+
 def _check_keys(text: str, docs: list[Doc], events: list[tuple]) -> None:
     """Refuse a mapping that has one key twice (``duplicate-key``) or two keys a Python mapping
     cannot tell apart (``1``, ``1.0``, ``true``), as ``loads`` does."""
@@ -485,15 +497,12 @@ def _check_keys(text: str, docs: list[Doc], events: list[tuple]) -> None:
                         kv = scalar_value(doc, at, None, wide)
                     except (_Fail, Fail, ValueError):
                         kv = _NOPE
-                    if wide and type(kv) is float and id(kv) in wide:
-                        raise _err(
-                            text, base + doc.st[j],
-                            "a float key is outside the range of a double and cannot be told "
-                            "apart from its neighbours there", "limit",
-                        )  # fmt: skip
                     if kv is not _NOPE and kv == kv and not isinstance(kv, (list, dict)):
                         # 1, 1.0 and true are three keys in a document: the type is part of it
                         ident = (type(kv), kv if doc.collisions is None else _unaligned(kv))
+                        if id(kv) in wide:
+                            # Keys a double cannot hold differ by the number written.
+                            ident = (None, _exact(val[at]))
                         if ident in seen:
                             off = base + doc.st[j]
                             if kind[j] == K_SCALAR and doc.st[j] == doc.en[j] and sty[j] == ":":
@@ -878,6 +887,7 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
     if charged is None:
         charged = [0, 0]
     stack: list[list] = []  # [row, end, is_map, items]
+    wide: dict[int, float] = {}  # floats a double cannot hold, by identity
     result: list[Any] = []
     out = result
     stop = root + sz[root]
@@ -886,7 +896,7 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
     while True:
         while r >= cur_end and stack:
             row, _end, is_map, its = stack.pop()
-            v = _make_map(doc, row, its) if is_map else its
+            v = _make_map(doc, row, its, wide) if is_map else its
             t = tags[row]
             if t is not None:
                 if doc.collisions is not None and tagged_collides(t, v, doc.collisions):
@@ -904,7 +914,7 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
             break
         k = kind[r]
         if k == K_SCALAR:
-            out.append(scalar_value(doc, r, cap))
+            out.append(scalar_value(doc, r, cap, wide))
             r += 1
         elif k == K_ALIAS:
             t = am[r]
@@ -915,7 +925,7 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
             if charged[1] > budget[1]:
                 raise _Fail("alias expansion exceeds the byte limit", "limit", doc.st[r])
             if kind[t] == K_SCALAR:
-                out.append(scalar_value(doc, t, cap))
+                out.append(scalar_value(doc, t, cap, wide))
             else:
                 out.append(built[t])
             r += 1
@@ -979,11 +989,23 @@ def _events(doc: Doc, row: int) -> Any:
         yield (ends.pop()[1],)
 
 
-def _make_map(doc: Doc, row: int, items: list) -> dict:
+def _make_map(doc: Doc, row: int, items: list, wide: dict[int, float]) -> dict:
     ks = items[0::2]
     vs = items[1::2]
     if len(ks) != len(vs):
         raise _Fail("a mapping key has no value", "syntax", doc.en[row])
+    if wide:
+        j = row + 1
+        for k in ks:
+            if type(k) is float and id(k) in wide:
+                raise _Fail(
+                    "a float key is outside the range of a double and cannot be told apart "
+                    "from its neighbours there",
+                    "limit",
+                    doc.st[j],
+                )
+            j += doc.sz[j]  # the key
+            j += doc.sz[j]  # its value
     cap = doc.collisions
     try:
         if cap is None or len(ks) <= FREE or {*map(type, ks)} == {str}:

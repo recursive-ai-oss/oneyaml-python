@@ -1,36 +1,8 @@
 {
- "own/edit/alias-refusal-remove-container-of-anchor-with-aliases|set-last-leaf-int": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/edit/alias-replace-alias-node-scalar|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/edit/copy-from-an-alias-to-a-redefined-anchor-reads-the-latest|set-last-leaf-int": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/edit/keep-anchor-and-alias-elsewhere|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
  "own/edit/keep-directives-and-start-marker|set-first-leaf": {
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
- "own/edit/merge-patch-removes-an-anchor-whose-alias-the-patch-replaces|set-first-leaf": {
-  "native": "an anchor stays on a replaced node, so its aliases read the new value",
-  "pure": "an anchor stays on a replaced node, so its aliases read the new value"
- },
- "own/edit/patch-copies-of-written-out-aliases-are-charged|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
  "own/edit/replace-custom-tagged-scalar-then-edit-neighbour|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/parse/anchor-and-alias|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
@@ -38,62 +10,14 @@
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
- "own/parse/redefined-anchor-alias-is-the-latest-node|set-last-leaf-int": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/safety/long-anchor-name|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/safety/many-anchors-and-aliases|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/schema/alias-as-a-mapping-key|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/schema/anchor-keeps-the-resolved-type|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/3GZX|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
  "yts/6CK3|set-first-leaf": {
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/6KGN|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
  "yts/7FWL|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
- "yts/CUP7|set-last-leaf-int": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/E76Z|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/JS2J|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
  "yts/M5C3|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/V55R|set-first-leaf": {
-  "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "yts/W5VH|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },

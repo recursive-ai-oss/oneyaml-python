@@ -723,15 +723,16 @@ fn feed<'py, 'd>(
                 let Some(sc) = n.as_scalar() else {
                     return Err(Fail::new("other", "scalar unavailable", at));
                 };
+                let text = sc.value();
                 let op = ops::scalar_parts(
-                    sc.value(),
+                    text.clone(),
                     sc.style() == ScalarStyle::Plain,
                     anchor,
                     tag_of(n)?,
                     at,
                     cap,
                 );
-                b.feed(op)?;
+                b.feed(ops::mark_wide(op, &text))?;
             }
             kind @ (NodeKind::Mapping | NodeKind::Sequence) => {
                 let map = kind == NodeKind::Mapping;

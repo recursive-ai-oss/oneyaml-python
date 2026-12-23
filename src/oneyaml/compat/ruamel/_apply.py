@@ -67,14 +67,20 @@ _STYLE_NAMES = {
 }
 
 
-def plan(cur: Any, orig: Any, style_of: Callable[[list], str] | None = None) -> list[tuple]:
+def plan(
+    cur: Any,
+    orig: Any,
+    style_of: Callable[[list], str] | None = None,
+    follow: frozenset | set = frozenset(),
+) -> list[tuple]:
     """The edits that turn ``orig`` (the document's value) into ``cur``, in an order that keeps
     every path valid: scalar sets first, then structure edits from the deepest level up.
 
     An edit is ``("set", path, value)``, ``("insert", path, index, value)``,
     ``("insert_entry", path, index, key, value)`` or ``("remove", path)``; a path is a list of
     mapping keys and sequence indexes as text. ``style_of`` reads the style of a node of the
-    document, so that a scalar given another style is written again.
+    document, so that a scalar given another style is written again. Nothing is written at the
+    paths in ``follow``: those are aliases that will read what the tree holds there.
     """
     sets: list[tuple] = []
     structure: list[tuple[int, list[tuple]]] = []  # (depth, ops of one container)
@@ -91,14 +97,14 @@ def plan(cur: Any, orig: Any, style_of: Callable[[list], str] | None = None) -> 
         now = style_of(path)
         return now != "alias" and now != _STYLE_NAMES[wrapper.__name__]
 
-    seen: set[int] = set()
+    seen: set[tuple[int, int]] = set()
     same = _Same()
     stack: list[tuple[Any, Any, list]] = [(cur, orig, [])]
     while stack:
         c, o, path = stack.pop()
-        if id(c) in seen:
-            continue  # reached again through an alias: already compared
-        seen.add(id(c))
+        if (id(c), id(o)) in seen or (follow and tuple(path) in follow):
+            continue  # already compared, or an alias that needs nothing written
+        seen.add((id(c), id(o)))
         ops: list[tuple] = []
         kids: list[tuple] = []
         if isinstance(c, Mapping):
@@ -110,7 +116,7 @@ def plan(cur: Any, orig: Any, style_of: Callable[[list], str] | None = None) -> 
         if ops:
             structure.append((len(path), ops))
     structure.sort(key=lambda t: -t[0])
-    out = sets
+    out = [op for op in sets if tuple(op[1]) not in follow] if follow else sets
     for _, ops in structure:
         out.extend(ops)
     return out
@@ -138,7 +144,7 @@ def _map(
         for k in ckeys:
             _compare(c[k], o[k], [*path, k], sets, stack, restyled)
         return
-    stable = _in_order(okeys, ckeys)
+    stable = in_order(okeys, ckeys)
     for k in okeys:
         if k not in stable:
             ops.append(("remove", [*path, k]))
@@ -153,7 +159,7 @@ def _map(
             ops.append(("set", [*path, k], c[k]))
 
 
-def _in_order(okeys: list, ckeys: list) -> set:
+def in_order(okeys: list, ckeys: list) -> set:
     """The most keys of ``okeys`` that are in ``ckeys`` in the same order: those can stay where
     they are."""
     where = {k: i for i, k in enumerate(ckeys)}
@@ -183,14 +189,7 @@ def _seq(
     c: Any, o: list, path: list, sets: list, ops: list, stack: list, same: Any, restyled: Callable
 ) -> None:
     cl, ol = len(c), len(o)
-
-    p = 0
-    top = min(cl, ol)
-    while p < top and same(c[p], o[p]):
-        p += 1
-    s = 0
-    while s < top - p and same(c[cl - 1 - s], o[ol - 1 - s]):
-        s += 1
+    p, s = _unchanged_ends(c, o, same)
     cm, om = cl - p - s, ol - p - s  # sizes of the differing middle
     pair = min(cm, om)
     # Items of equal value are still looked into: a string in one may have been restyled.
@@ -203,6 +202,27 @@ def _seq(
         ops.append(("remove", [*path, str(i)]))
     for i in range(p + pair, cl - s):
         ops.append(("insert", path, i, c[i]))
+
+
+def _unchanged_ends(c: Any, o: Any, same: Any) -> tuple[int, int]:
+    """How many items two sequences have alike at the start and, after those, at the end."""
+    cl, ol = len(c), len(o)
+    p = 0
+    top = min(cl, ol)
+    while p < top and same(c[p], o[p]):
+        p += 1
+    s = 0
+    while s < top - p and same(c[cl - 1 - s], o[ol - 1 - s]):
+        s += 1
+    return p, s
+
+
+def aligned(c: Any, o: Any, same: Any) -> list[int | None]:
+    """For each item of ``o``, the index in ``c`` that takes its place, or None if it goes."""
+    cl, ol = len(c), len(o)
+    p, s = _unchanged_ends(c, o, same)
+    paired = p + min(cl, ol) - p - s
+    return [i if i < paired else cl - ol + i if i >= ol - s else None for i in range(ol)]
 
 
 class _Same:
@@ -293,7 +313,7 @@ def _check_path(path: list) -> None:
 _NO_ENTRY = object()
 
 
-def edit_document(core: Any, d: int, cur: Any, orig: Any) -> int:
+def edit_document(core: Any, d: int, cur: Any, orig: Any, follow: set) -> int:
     """Apply the plan to document ``d``; returns the number of edits.
 
     On a failure the document may hold some of the edits: the caller has marked it dirty.
@@ -302,7 +322,7 @@ def edit_document(core: Any, d: int, cur: Any, orig: Any) -> int:
     def style_of(path: list) -> str:
         return core.h.info(d, path)[0]
 
-    ops = plan(cur, orig, style_of)
+    ops = plan(cur, orig, style_of, follow)
     # The document is this dump's alone; the lock only keeps ``lc`` from reading it in the
     # middle of an edit. It is taken for one edit at a time: reading a value of the caller's may
     # run any code, which can wait for a thread that wants the lock.

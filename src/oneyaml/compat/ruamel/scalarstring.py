@@ -7,6 +7,7 @@ plain ``str``: the document keeps its own style, so there is nothing to preserve
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 __all__ = [
@@ -22,15 +23,30 @@ __all__ = [
 ]
 
 
+_ANCHOR_NAME = re.compile(r"[^\s\[\]{},\ufeff\x00-\x1f\x7f-\x9f]+")
+
+
+def check_anchor_name(name: Any) -> None:
+    """Refuse what cannot be written after a ``&``. None asks for no name."""
+    if name is None:
+        return
+    if not isinstance(name, str):
+        raise TypeError(f"an anchor name is a str, not {type(name).__name__}")
+    if not _ANCHOR_NAME.fullmatch(name):
+        raise ValueError(f"{name!r} cannot be an anchor name")
+
+
 class ScalarString(str):
     """A string that also says how it wants to be written (``style``)."""
 
-    __slots__ = ("_anchor",)
+    __slots__ = ("_always_dump", "_anchor")
     style = ""
 
     def __new__(cls, value: Any = "", anchor: str | None = None) -> ScalarString:
         obj = str.__new__(cls, value)
+        check_anchor_name(anchor)
         obj._anchor = anchor
+        obj._always_dump = False
         return obj
 
     def replace(self, old: str, new: str, count: int = -1) -> ScalarString:  # type: ignore[override]
@@ -41,7 +57,13 @@ class ScalarString(str):
         return self._anchor
 
     def yaml_set_anchor(self, value: str, always_dump: bool = False) -> None:
+        check_anchor_name(value)
         self._anchor = value
+        self._always_dump = always_dump
+
+    @property
+    def always_dump(self) -> bool:
+        return self._always_dump
 
 
 class LiteralScalarString(ScalarString):

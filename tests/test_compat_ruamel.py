@@ -229,16 +229,16 @@ def test_dumping_twice_and_after_reverting_starts_from_the_input():
 
 def test_dump_failure_leaves_nothing_half_written():
     y = YAML()
-    d = y.load("a: &x [1]\nb: *x\nc: 3\n")
+    d = y.load("a: |\n  t\nc: 3\n")
     d["c"] = 4
-    del d["a"]  # the anchor is still used by an alias: the document refuses
+    d.yaml_add_eol_comment("x", "a")  # no place for it on a block scalar's header line
     out = io.StringIO()
     with pytest.raises(YAMLError):
         y.dump(d, out)
     assert out.getvalue() == ""
-    d2 = y.load("a: &x [1]\nb: *x\nc: 3\n")
+    d2 = y.load("a: |\n  t\nc: 3\n")
     d2["c"] = 4
-    assert dump(y, d2) == "a: &x [1]\nb: *x\nc: 4\n"
+    assert dump(y, d2) == "a: |\n  t\nc: 4\n"
 
 
 def test_key_order_edits_read_back_in_the_new_order():

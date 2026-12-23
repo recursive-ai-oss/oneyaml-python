@@ -130,9 +130,41 @@ def test_a_number_no_double_can_hold_is_a_value_elsewhere(api):
     assert api.loads("[1e400, -1e400, 1e-400]") == [float("inf"), float("-inf"), 0.0]
 
 
-@pytest.mark.parametrize("text", ["1e400: a\nb: 1\n"])
-def test_a_document_refuses_a_key_no_double_can_hold(api, text):
-    refused(api, text, "limit", 1, 1, read=oneyaml.parse)
+# A document keeps what is written, so keys a double cannot tell apart are its keys; turning them
+# into a dict is where that fails.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1e400: a\n2e400: b\n.inf: c\n",
+        "-1e400: a\n1e400: b\n",
+        "1e-400: a\n2e-400: b\n0.0: c\n",
+        "1e400: a\nb: 1\n",
+        "? &x 1e400\n: 1\ny: {*x : 2}\n",
+        "o: {!!float 1e400: a, !!float 2e400: b}\n",
+    ],
+)
+def test_a_document_keeps_keys_no_double_can_hold(api, text):
+    doc = oneyaml.parse(text)
+    assert str(doc) == text
+    with pytest.raises(oneyaml.LimitError) as caught:
+        doc.to_python()
+    assert caught.value.category == "limit"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1e400: a\n1e400: b\n",
+        "1e400: a\n10e399: b\n",
+        "+1.0e400: a\n1e+400: b\n",
+        "0.1e-399: a\n1e-400: b\n",
+        ".inf: a\n.Inf: b\n",
+    ],
+)
+def test_a_document_refuses_one_number_as_two_keys(api, text):
+    with pytest.raises(oneyaml.ParseError) as caught:
+        oneyaml.parse(text)
+    assert caught.value.category == "duplicate-key"
 
 
 @pytest.mark.parametrize(

@@ -90,10 +90,6 @@ NATIVE_ENGINE_DEVIATIONS = {
         "test_a_tab_line_after_a_block_scalar_ends_the_document",
         "a: |\r\n  x\r\n\t\r\nb: 1\r\n",
     ): ("the native engine points before the tab"),
-    # The engine's document reader compares keys without looking at their range.
-    ("test_a_document_refuses_a_key_no_double_can_hold", "1e400: a\nb: 1\n"): (
-        "the native engine's documents accept it"
-    ),
     # One test over several inputs. `? a` / `? b` / `c`: the engine stops before the empty value
     # of the last key, the pure parser reports it first (the error is the same).
     ("test_backends_agree_on_hard_input", None): "own:diagnostics/mapping-key-without-a-colon",

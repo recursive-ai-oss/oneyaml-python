@@ -352,8 +352,10 @@ def test_an_anchor_behind_a_tag_stays_when_the_value_is_replaced(api, old):
     doc = oneyaml.parse(text)
     doc.merge_patch({"a": 1})
     assert oneyaml.loads(str(doc)) == want
+    # The loaded tree of the ruamel module still holds the old value at "b", so that is
+    # what its dump writes there.
     tree = ruamel.YAML().load(text)
     tree["a"] = 1
     out = io.StringIO()
     ruamel.YAML().dump(tree, out)
-    assert oneyaml.loads(out.getvalue()) == want
+    assert oneyaml.loads(out.getvalue()) == {"a": 1, "b": oneyaml.loads(text)["a"]}

@@ -18,6 +18,7 @@ from threading import Lock
 from typing import Any
 
 from ..._document import parse
+from .scalarstring import check_anchor_name
 
 __all__ = ["CommentedMap", "CommentedSeq", "LineCol"]
 
@@ -40,7 +41,7 @@ class _Source:
 class _Extras:
     """Comments, flow/block choice and anchor of one container (made when first needed)."""
 
-    __slots__ = ("after", "anchor", "before", "eol", "flow", "start")
+    __slots__ = ("after", "always_dump", "anchor", "before", "eol", "flow", "start")
 
     def __init__(self) -> None:
         self.start: list[str] = []
@@ -49,6 +50,7 @@ class _Extras:
         self.eol: dict[Any, str] = {}
         self.flow: bool | None = None
         self.anchor: str | None = None
+        self.always_dump = False
 
     # The ``fa`` face (format attributes) and the ``ca`` face (comment attributes) of ruamel.
     def set_flow_style(self) -> None:
@@ -217,7 +219,12 @@ class _Mixin:
         return self._extras()
 
     def yaml_set_anchor(self, value: str, always_dump: bool = False) -> None:
-        self._extras().anchor = value
+        """Name the anchor to write for this collection. As in ruamel.yaml it is written when
+        the object is held in more than one place, or always with ``always_dump``."""
+        check_anchor_name(value)
+        x = self._extras()
+        x.anchor, x.always_dump = value, always_dump
+        self._note()
 
     def yaml_anchor(self) -> str | None:
         x = self._x
