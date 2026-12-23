@@ -1376,6 +1376,12 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
             a = ps0
             if indent and not pr and only_blanks_before(text, a):
                 a = line_start(text, a)  # the new text brings its own indentation
+            elif not pr and only_blanks_before(text, a):
+                ls = line_start(text, a)
+                if "\t" in text[ls:a]:
+                    # A tab cannot indent a block collection, so it goes with the old value;
+                    # a byte order mark stays.
+                    a = ls + text[ls:a].count("\ufeff")
             props_at = a  # the properties lead the new text
             b = node_extent(doc, r)
             if b == doc.en[r]:

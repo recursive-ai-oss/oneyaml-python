@@ -354,6 +354,39 @@ NATIVE_DOCUMENT_DEVIATIONS.update(
     }
 )
 
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        (test, "native-" + case): "the native engine refuses a collection where a tab stood"
+        for test, cases in (
+            (
+                "test_a_collection_takes_the_tab_before_the_root_with_it",
+                [
+                    f"{place}-{change}"
+                    for place in (
+                        "alone",
+                        "no final break",
+                        "spaces around the tab",
+                        "after a marker line",
+                        "after a comment on the marker",
+                        "after a comment",
+                        "before a comment",
+                        "after a byte order mark",
+                        "in a second document",
+                    )
+                    for change in (
+                        "replace with a list",
+                        "replace with a mapping",
+                        "add a list",
+                        "merge a mapping",
+                    )
+                ],
+            ),
+            ("test_a_longer_scalar_goes_with_its_tab_too", ('"b"', "|\\n x", "b\\n c")),
+        )
+        for case in cases
+    }
+)
+
 _DEVIATION_MODULES = (
     "test_pure_events",
     "test_load",
