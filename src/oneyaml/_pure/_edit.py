@@ -57,7 +57,10 @@ class ThroughAlias(Exception):
 
 
 def line_start(text: str, pos: int) -> int:
-    return max(text.rfind("\n", 0, pos), text.rfind("\r", 0, pos)) + 1
+    # "\r" is looked for on the last line only: most texts have none, and the search would go
+    # back to the start of them.
+    nl = text.rfind("\n", 0, pos)
+    return max(nl, text.rfind("\r", nl + 1, pos)) + 1
 
 
 def line_end(text: str, pos: int) -> int:
@@ -642,7 +645,7 @@ def keep_end(doc: Doc, was_open: bool, last: bool) -> None:
         and doc.val[r].endswith("\n")
         and scalar_header(doc, r)[0] != "-"
         # A last line of spaces already reads as an ended one.
-        and text[max(text.rfind("\n"), text.rfind("\r")) + 1 :].strip(" ")
+        and text[line_start(text, len(text)) :].strip(" ")
     ):
         end = len(text)
         rows = len(doc.kind)  # empty values after the scalar stay where it ends

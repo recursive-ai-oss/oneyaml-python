@@ -14,6 +14,7 @@ from urllib.parse import unquote
 
 from .._types import Tagged
 from . import _edit as E
+from . import _runs as R
 from . import _tree as T
 from . import _write as W
 from ._tree import K_ALIAS, K_MAP, K_SEQ, Doc
@@ -23,6 +24,10 @@ _SURROGATE = re.compile("[\ud800-\udfff]").search
 _PROPERTY = re.compile(r"#[^\r\n]*|(\S+)").finditer
 _YAML = "tag:yaml.org,2002:"
 _OPS = ("add", "remove", "replace", "move", "copy", "test")
+# Fewer like operations than this are made one by one: a run has to read its collection first.
+_MIN_RUN = 4
+# Names of one run of removals, at first: a run that takes them all is given twice as many next.
+_FIRST_RUN = 1024
 
 
 def parse_pointer(s: Any) -> list[str]:
@@ -139,6 +144,8 @@ class Patcher:
         self.copy_budget = max(bf * len(doc.text), bfl)
         self.copied_nodes = 0
         self.node_budget = max(nf * len(doc.kind), nfl)
+        self.skip = self.penalty = 0
+        self.chunk = _FIRST_RUN
 
     # ---- reading -------------------------------------------------------------------------
 
@@ -159,10 +166,111 @@ class Patcher:
         else:
             b = doc.en[r] - doc.st[r]
             n = doc.sz[r]
+        self._count(b, n)
+
+    def _count(self, b: int, n: int) -> None:
         self.copied += b
         self.copied_nodes += n
         if self.copied > self.copy_budget or self.copied_nodes > self.node_budget:
             raise E.refuse("limit", "the patch copies more than the alias limits allow")
+
+    # ---- runs of like operations ---------------------------------------------------------
+
+    def _due(self) -> bool:
+        """Whether to try a run here: after runs that came to nothing, less and less often."""
+        if self.skip:
+            self.skip -= 1
+            return False
+        return True
+
+    def _ran(self, done: int) -> None:
+        if done < _MIN_RUN:
+            self.penalty = 2 * self.penalty or 8
+            self.skip = self.penalty
+        else:
+            self.penalty = 0
+
+    def run(
+        self,
+        ops: list,
+        i: int,
+        name: str,
+        toks: list[str],
+        settle: Callable[[bool], None],
+    ) -> int:
+        """Make the operation ``i``, parsed as ``name`` and ``toks``, together with the
+        like ones that follow it. Returns how many were made; 0 leaves it to be made alone."""
+        if name == "remove":
+            kind = ("remove",)
+        elif name in ("add", "copy") and toks and toks[-1] == "-":
+            kind = ("add", "copy")
+        else:
+            return 0
+        last = i + _MIN_RUN - 1
+        if not toks or last >= len(ops) or _like(ops[last], kind, toks) is None or not self._due():
+            return 0
+        doc = self.doc
+        was_open = E.open_end(doc)
+        try:
+            loc = E.locate(doc, toks[:-1])
+        except E.Refusal:
+            return 0  # the operation refuses it in its own words
+        if name == "remove":
+            names = [toks[-1]]
+            for j in range(i + 1, min(i + self.chunk, len(ops))):
+                like = _like(ops[j], kind, toks)
+                if like is None:
+                    break
+                names.append(like[2][-1])
+            done, changed = R.remove_run(doc, loc, names, False)
+            self.chunk = 2 * self.chunk if done == self.chunk else _FIRST_RUN
+        else:
+            done, changed = self._appends(ops, i, loc, toks)
+        self._ran(done)
+        if changed:
+            settle(was_open)
+        return done
+
+    def _appends(self, ops: list, i: int, loc: E.Loc, toks: list[str]) -> tuple[int, bool]:
+        doc = self.doc
+        out = R.Appends.open(doc, loc)
+        if out is None:
+            return 0, False
+        parent = toks[:-1]
+        aliases = K_ALIAS in doc.kind
+        found: dict[tuple, E.Loc] = {}  # where copies come from: nothing moves before close
+        j = i
+        try:
+            while j < len(ops):
+                like = _like(ops[j], ("add", "copy"), toks)
+                if like is None:
+                    break
+                name, op, _ = like
+                if name == "add":
+                    if not out.add(op["value"]):
+                        break
+                else:
+                    src = parse_pointer(op["from"])
+                    # A source that the run itself changes is read after each change.
+                    n = min(len(src), len(parent))
+                    if aliases or src[:n] == parent[:n]:
+                        break
+                    at = found.get(tuple(src))
+                    if at is None:
+                        at = found[tuple(src)] = E.locate(doc, src)
+                    r = at.row
+                    before = self.copied, self.copied_nodes
+                    self._count(doc.en[r] - doc.st[r], doc.sz[r])
+                    value = T.value_of(doc, r, self.limits, read=_as_written)
+                    if not out.add(value):
+                        self.copied, self.copied_nodes = before
+                        break
+                j += 1
+        except E.Refusal as refusal:
+            if refusal.index is None:
+                refusal.index = j
+            raise
+        return j - i, out.close()
 
     # ---- the operations ------------------------------------------------------------------
 
@@ -305,7 +413,21 @@ class Patcher:
                 # rows shift after every edit: look the mapping up again
                 loc = E.locate(doc, toks)
                 r = loc.row
-            for name in deletes:
+            at = 0
+            while at < len(deletes):
+                if len(deletes) - at >= _MIN_RUN and self._due():
+                    was_open = E.open_end(doc)
+                    done, changed = R.remove_run(doc, loc, deletes[at:], True)
+                    self._ran(done)
+                    if changed:
+                        settle(was_open)
+                        loc = E.locate(doc, toks)
+                        r = loc.row
+                    at += done
+                    if done:
+                        continue
+                name = deletes[at]
+                at += 1
                 v, kr = T.find_member(doc, r, name)
                 if v == -2:
                     raise E.refuse("refused-ambiguous", f"more than one key reads {name!r}")
@@ -378,6 +500,21 @@ def check_op(i: int, op: Any) -> tuple[str, dict]:
     return name, op
 
 
+def _like(op: Any, names: tuple, toks: list[str]) -> tuple[str, dict, list[str]] | None:
+    """``op`` parsed, when it is one of ``names`` on the collection that ``toks`` leads into
+    (and, for appends, at its end); None otherwise, a faulty operation included."""
+    try:
+        name, op = check_op(0, op)
+        if name not in names:
+            return None
+        path = parse_pointer(op["path"])
+    except E.Refusal:
+        return None
+    if len(path) != len(toks) or path[:-1] != toks[:-1]:
+        return None
+    return (name, op, path) if name == "remove" or path[-1] == "-" else None
+
+
 def apply_patch(
     doc: Doc,
     ops: list[dict],
@@ -394,9 +531,16 @@ def apply_patch(
     i = 0
     doc.bounds = bounds
     try:
+        after = 0  # the operations before this one have been made
         for i, op in enumerate(ops):
+            if i < after:
+                continue
             name, op = check_op(i, op)
             toks = parse_pointer(op["path"])
+            done = p.run(ops, i, name, toks, settle)
+            if done:
+                after = i + done
+                continue
             was_open = E.open_end(doc)
             if name == "add":
                 p.add(toks, op["value"])
