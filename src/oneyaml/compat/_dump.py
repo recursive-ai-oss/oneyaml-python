@@ -18,6 +18,7 @@ import types
 from typing import Any
 
 from .. import _api
+from .._types import WideFloat
 from . import _pyemit
 from ._engine import BaseResolver, Resolver
 from ._nodes import MappingNode, Node, ScalarNode, SequenceNode
@@ -318,6 +319,10 @@ class SafeRepresenter(BaseRepresenter):
                 value = value.replace("e", ".0e", 1)
         return self.represent_scalar(TAG_FLOAT, value)
 
+    def represent_wide_float(self, data):
+        # Its number, not the infinity or zero a double makes of it.
+        return self.represent_scalar(TAG_FLOAT, data.exact)
+
     def represent_list(self, data):
         return self.represent_sequence(TAG_SEQ, data)
 
@@ -353,6 +358,7 @@ SafeRepresenter.add_representer(bytes, SafeRepresenter.represent_binary)
 SafeRepresenter.add_representer(bool, SafeRepresenter.represent_bool)
 SafeRepresenter.add_representer(int, SafeRepresenter.represent_int)
 SafeRepresenter.add_representer(float, SafeRepresenter.represent_float)
+SafeRepresenter.add_representer(WideFloat, SafeRepresenter.represent_wide_float)
 SafeRepresenter.add_representer(list, SafeRepresenter.represent_list)
 SafeRepresenter.add_representer(tuple, SafeRepresenter.represent_list)
 SafeRepresenter.add_representer(dict, SafeRepresenter.represent_dict)

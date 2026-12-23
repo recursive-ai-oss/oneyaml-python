@@ -34,7 +34,7 @@ use crate::classes;
 use crate::errors::{Fail, category_of, guarded, raise, to_pyerr};
 use crate::input::encoding_error;
 use crate::limits::Lim;
-use crate::ops::{self, Op, Tag, is_out_of_range};
+use crate::ops::{self, Op, Tag};
 use crate::pyvalue;
 use crate::reader::{Builder, R};
 
@@ -138,22 +138,6 @@ fn tokens(path: &Bound<'_, PyAny>) -> PyResult<Vec<Tok>> {
         });
     }
     Ok(out)
-}
-
-/// `key` as built from `node`, or the exact number where a double cannot hold it.
-fn exact_key<'py>(key: Bound<'py, PyAny>, node: NodeRef<'_>) -> PyResult<Bound<'py, PyAny>> {
-    if let Ok(f) = key.cast::<PyFloat>() {
-        let f = f.value();
-        if (f.is_infinite() || f == 0.0)
-            && let Ok(Value::Number(n)) = node.resolved().deserialize::<Value>()
-        {
-            let text = n.to_string();
-            if is_out_of_range(f, &text) {
-                return classes::wide_float(key.py())?.call1((f, text));
-            }
-        }
-    }
-    Ok(key)
 }
 
 /// Why a path did not lead to a node.
@@ -1421,6 +1405,7 @@ impl Handle {
                 snap.nodes.unwrap_or(0),
                 span.end - span.start,
             );
+            b.keep_wide();
             let mut w = Walk {
                 nodes: snap.nodes,
                 ..Walk::default()
@@ -1438,7 +1423,7 @@ impl Handle {
                         .call1((key, i64::MAX, i64::MAX))?
                         .get_item(0)?;
                 }
-                out.append(exact_key(key, k)?)?;
+                out.append(key)?;
             }
             drop(b);
             self.remember(py, d, &snap, w.nodes);
@@ -1653,6 +1638,7 @@ impl Handle {
                         snap.nodes.unwrap_or(0),
                         span.end - span.start,
                     );
+                    b.keep_wide();
                     let mut w = Walk {
                         nodes: snap.nodes,
                         ..Walk::default()
@@ -1673,7 +1659,7 @@ impl Handle {
                                         .call1((key, i64::MAX, i64::MAX))?
                                         .get_item(0)?;
                                 }
-                                out.append(exact_key(key, k)?)?;
+                                out.append(key)?;
                             }
                         }
                     }

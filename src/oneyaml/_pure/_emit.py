@@ -24,7 +24,14 @@ from typing import Any
 
 from .._errors import LimitError
 from .._styles import Wrapper
-from .._types import FrozenMapping, Tagged, frozen_entries, int_text, tagged_parts
+from .._types import (
+    FrozenMapping,
+    Tagged,
+    WideFloat,
+    frozen_entries,
+    int_text,
+    tagged_parts,
+)
 from . import _write as W
 
 __all__ = ["MAX_DEPTH", "PATH_OPS", "dump"]
@@ -286,6 +293,8 @@ def _plain(v: Any, flow: bool, cpad: str | None) -> Any:
         return _string(_base_str(v), flow, cpad)
     if issubclass(t, int):
         return _int(v)
+    if t is WideFloat:
+        return v.exact
     if issubclass(t, float):
         return _float(float.__float__(v))
     if issubclass(t, dict):

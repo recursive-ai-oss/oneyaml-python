@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -110,6 +111,15 @@ class FrozenMapping(Mapping):
         return (_rebuild, args, getattr(self, "__dict__", None) or None)
 
 
+_INF = float("inf")
+
+# The text of a decimal number with a digit other than 0 before its exponent. Every part starts with
+# a character the part before it cannot end with, so a long text is matched in one pass.
+_WIDE_TEXT = re.compile(
+    r"[-+]?(?=[0-9.]*[1-9])(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+).fullmatch
+
+
 class WideFloat(float):
     """A float with more range or precision than a double holds (``1e400``, ``1e-400``), as a
     mapping key.
@@ -117,6 +127,10 @@ class WideFloat(float):
     As a double it is ``inf``, ``-inf`` or zero, but it is its own key: ``1e400``, ``2e400`` and
     ``.inf`` are three keys of one mapping. It therefore equals only the same number, and
     ``exact`` holds that number in scientific notation, which is how it is written back.
+
+    It is made from a double and the number's text, which must agree: the double is what
+    ``float(text)`` gives, infinite or zero. Anything else is a ``ValueError``, and the object
+    cannot be changed afterwards, since ``exact`` goes into written YAML as it is.
     """
 
     __slots__ = ("exact",)
@@ -124,8 +138,19 @@ class WideFloat(float):
 
     def __new__(cls, value: float, text: str) -> WideFloat:
         self = float.__new__(cls, value)
-        self.exact = _scientific(text)
+        # A plain str, whose methods are the ones that were checked.
+        text = str.__str__(text)
+        double = float.__float__(self)
+        if not (_WIDE_TEXT(text) and double in (0.0, _INF, -_INF) and float(text) == double):
+            raise ValueError("a WideFloat holds a number that a double cannot, and its double")
+        object.__setattr__(self, "exact", _scientific(text))
         return self
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("a WideFloat cannot be changed")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("a WideFloat cannot be changed")
 
     def __eq__(self, other: object) -> bool:
         return type(other) is WideFloat and other.exact == self.exact

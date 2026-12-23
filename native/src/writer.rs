@@ -790,6 +790,13 @@ fn maybe_tie(f: f64, n: usize) -> bool {
 pub(crate) fn push_float(out: &mut String, f: f64, obj: &Bound<'_, PyAny>) -> PyResult<()> {
     use std::fmt::Write;
     reserve(out, 33)?;
+    if !obj.is_exact_instance_of::<PyFloat>()
+        && let Some(text) = classes::wide_text(obj)?
+    {
+        reserve(out, text.len())?;
+        out.push_str(&text);
+        return Ok(());
+    }
     if f.is_nan() {
         out.push_str(".nan");
         return Ok(());
@@ -1148,7 +1155,13 @@ impl<'py> Writer<'py> {
         }
         if let Ok(f) = v.cast::<PyFloat>() {
             let x = f.value();
-            return node(Class::Float(x, PyFloat::new(py, x).into_any()));
+            // A `WideFloat` is kept: it is written as its exact number.
+            let kept = if v.get_type().is(classes::wide_float(py)?) {
+                v.clone()
+            } else {
+                PyFloat::new(py, x).into_any()
+            };
+            return node(Class::Float(x, kept));
         }
         if v.is_instance_of::<PyDict>() {
             return coll(Kind::Map, v);

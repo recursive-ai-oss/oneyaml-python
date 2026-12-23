@@ -229,6 +229,17 @@ fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<
         return Ok(Step::Leaf(big_int(&text)?));
     }
     if let Ok(f) = obj.cast::<PyFloat>() {
+        if !obj.is_exact_instance_of::<PyFloat>()
+            && let Some(text) = classes::wide_text(obj)?
+        {
+            return match oneyaml::from_str::<Value>(&text) {
+                Ok(v) => Ok(Step::Leaf(v)),
+                Err(_) => Err(yaml_fail(
+                    "other",
+                    "a WideFloat that does not hold a number",
+                )),
+            };
+        }
         return Ok(Step::Leaf(Value::from(f.value())));
     }
     if let Ok(s) = obj.cast::<PyString>() {

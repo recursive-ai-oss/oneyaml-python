@@ -641,9 +641,9 @@ def key_value(
         v = scalar_value(doc, row, cap, wide)
         return WideFloat(v, doc.val[row]) if wide else v
     if K_ALIAS in doc.kind[row : row + doc.sz[row]]:
-        v = value_of(doc, row, limits or _DEFAULT_LIMITS, charged)
+        v = value_of(doc, row, limits or _DEFAULT_LIMITS, charged, exact_scalar)
     else:
-        v = _walk(doc, row, cap, {}, {}, None)
+        v = _walk(doc, row, cap, {}, {}, None, None, exact_scalar)
     # The same bound as a load: a key nested deeper could not be compared or hashed safely.
     from ._construct import KEY_DEPTH, _measure
 

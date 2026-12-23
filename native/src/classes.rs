@@ -57,6 +57,14 @@ pub fn wide_float<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
     lookup(py, &WIDE_FLOAT, "oneyaml._types", "WideFloat")
 }
 
+/// The exact number of a `WideFloat`, which is how it is written; None for any other object.
+pub fn wide_text(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if !obj.get_type().is(wide_float(obj.py())?) {
+        return Ok(None);
+    }
+    Ok(Some(obj.getattr("exact")?.extract()?))
+}
+
 pub fn big_int<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
     lookup(py, &BIG_INT, "oneyaml._types", "big_int")
 }

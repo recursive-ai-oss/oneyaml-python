@@ -19,7 +19,7 @@ from typing import Any
 from .._errors import make_error
 from .._limits import _NONE
 from .._styles import StyledDict, StyledList, StyledStr, Wrapper, styled
-from .._types import FrozenMapping, Tagged, frozen_entries, tagged_parts
+from .._types import FrozenMapping, Tagged, WideFloat, frozen_entries, tagged_parts
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 _LEAVES = (str, int, float, bool, type(None))
@@ -55,7 +55,7 @@ def _base_leaf(x: Any) -> Any:
     if isinstance(x, int):
         return int.__add__(x, 0)
     if isinstance(x, float):
-        return float.__mul__(x, 1.0)
+        return x if type(x) is WideFloat else float.__mul__(x, 1.0)
     raise TypeError(f"cannot represent an object of type {type(x).__name__} in YAML")
 
 

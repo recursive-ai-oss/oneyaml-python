@@ -170,8 +170,11 @@ pub struct Builder<'py, 's> {
     key_hits: usize,
     keys_off: bool,
     nan: Option<Bound<'py, PyAny>>,
-    /// The floats read so far that a double cannot hold.
-    wide: Vec<Bound<'py, PyAny>>,
+    /// The floats of the current document that a double cannot hold, by address. Holding each
+    /// object keeps its address its own.
+    wide: HashMap<usize, Bound<'py, PyAny>>,
+    /// Build such a float as a `WideFloat`, the exact number: for keys that are listed.
+    keep_wide: bool,
     /// Nodes of the current document so far, and what aliases have been charged.
     nodes: usize,
     charged_nodes: usize,
@@ -233,6 +236,11 @@ impl<'py, 's> Builder<'py, 's> {
         self.free_alias = free;
     }
 
+    /// Keep the exact number of a float a double cannot hold, at any depth.
+    pub fn keep_wide(&mut self) {
+        self.keep_wide = true;
+    }
+
     /// Set the build in progress aside, to build something else whose result stays registered
     /// under its anchor and is shared afterwards.
     pub fn detach(&mut self) {
@@ -292,7 +300,8 @@ impl<'py, 's> Builder<'py, 's> {
             key_hits: 0,
             keys_off: false,
             nan: None,
-            wide: Vec::new(),
+            wide: HashMap::new(),
+            keep_wide: false,
             nodes: 0,
             charged_nodes: 0,
             charged_bytes: 0,
@@ -444,6 +453,7 @@ impl<'py, 's> Builder<'py, 's> {
                 self.anchors.clear();
                 self.scoped.clear();
                 self.slots.clear();
+                self.wide.clear();
                 self.nodes = 0;
                 self.charged_nodes = 0;
                 self.charged_bytes = 0;
@@ -539,9 +549,13 @@ impl<'py, 's> Builder<'py, 's> {
                 let Some(f) = crate::scalar::float(&text) else {
                     return Err(Fail::new("other", "unexpected node", self.doc_start));
                 };
-                let value = PyFloat::new(py, f).into_any();
-                self.wide.push(value.clone());
-                (value, 0)
+                if self.keep_wide {
+                    (classes::wide_float(py)?.call1((f, &*text))?, 0)
+                } else {
+                    let value = PyFloat::new(py, f).into_any();
+                    self.wide.insert(value.as_ptr() as usize, value.clone());
+                    (value, 0)
+                }
             }
             Op::Num(text, base, _) => {
                 let n = text.len();
@@ -943,6 +957,7 @@ impl<'py, 's> Builder<'py, 's> {
             wide,
             ..
         } = self;
+        let depth = stack.len();
         let Some(f) = stack.last_mut() else {
             *root = Some(obj);
             return Ok(());
@@ -961,14 +976,21 @@ impl<'py, 's> Builder<'py, 's> {
                     {
                         // Checked when the mapping closes, so that an error met later in the
                         // mapping is the one reported, as the pure backend does.
-                        let depth = stack.len();
                         match pending_merges.last_mut() {
                             Some((d, v)) if *d == depth => v.push((obj, kat)),
                             _ => pending_merges.push((depth, vec![(obj, kat)])),
                         }
                         return Ok(());
                     }
-                    if !wide.is_empty() && wide.iter().any(|w| w.is(&k)) {
+                    // Only an infinite or zero float can be one of these: nothing else is
+                    // looked up.
+                    if !wide.is_empty()
+                        && k.cast_exact::<PyFloat>().is_ok_and(|x| {
+                            let x = x.value();
+                            x.is_infinite() || x == 0.0
+                        })
+                        && wide.contains_key(&(k.as_ptr() as usize))
+                    {
                         return Err(Fail::new(
                             "limit",
                             "a float key is outside the range of a double and cannot be told \
@@ -994,13 +1016,13 @@ impl<'py, 's> Builder<'py, 's> {
                     }
                     // A repeated key is an error in YAML 1.2; the compat modes keep the last.
                     if dict.len() == before && *mode == Mode::Core {
-                        let fail = collision(dict, &k, kat);
                         if hooks.is_none() {
-                            return Err(fail);
+                            return Err(collision(dict, &k, kat));
                         }
-                        let depth = stack.len();
+                        // Only the first repeat of a mapping is reported, and telling what
+                        // it repeats searches the dict: the others are not looked for.
                         if !matches!(late.last(), Some((d, _)) if *d == depth) {
-                            late.push((depth, fail));
+                            late.push((depth, collision(dict, &k, kat)));
                         }
                     }
                 }

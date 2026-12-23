@@ -18,7 +18,7 @@ from typing import Any
 
 from ... import Tagged, dumps
 from ..._styles import Block, DoubleQuoted, Flow, Folded, Literal, Plain, SingleQuoted
-from ..._types import FrozenMapping
+from ..._types import FrozenMapping, WideFloat
 from .error import RepresenterError
 from .scalarstring import (
     DoubleQuotedScalarString,
@@ -269,6 +269,8 @@ def scalar(v: Any, lay: Layout, parent: int, body: int, key: bool = False) -> An
             return int.__repr__(v)
         except ValueError:
             return dumps(int(v))[:-1]
+    if type(v) is WideFloat:
+        return v.exact
     if isinstance(v, float):
         return dumps(float(v))[:-1]
     if isinstance(v, datetime.datetime):
