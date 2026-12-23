@@ -30,7 +30,8 @@ py-yaml12 0.2.0, ryaml 0.5.1, strictyaml 1.7.3 and rapidyaml 0.15.2.
 - **You want YAML 1.2 values.** `country: NO` is a string and `0755` the integer 755, as other
   YAML 1.2 readers see them ([YAML 1.2 for PyYAML users](yaml-1.2-for-pyyaml-users.md)).
 - **You read input you don't control.** Limits are on by default, `Limits.untrusted()` tightens
-  them, and no tag ever constructs an object ([limits](guide.md#limits-and-untrusted-input)).
+  them, and no tag constructs an object unless you pass a function for it
+  ([limits](guide.md#limits-and-untrusted-input)).
 - **You need one package everywhere.** The same API runs on the native backend and on the
   pure-Python one, which needs no compiler and runs on PyPy and on platforms without a native
   wheel.

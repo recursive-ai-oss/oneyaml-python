@@ -29,10 +29,9 @@ changes; a native backend and a pure-Python one sit behind the same API.
 - **The `json` API you know.** `loads`, `load`, `dumps` and `dump` with plain
   `dict`, `list` and `str`, `parse_float`, `default` and `sort_keys`, and one
   `YAMLError` that is a `ValueError`.
-- **Safe on untrusted input.** No tag constructs anything unless you hand it
-  a function. Depth
-  and alias expansion are bounded by default, and `Limits.untrusted()` adds
-  caps on sizes for network input
+- **Limits on by default, and tags stay data.** No tag constructs anything
+  unless you hand it a function. Depth and alias expansion are bounded by
+  default, and `Limits.untrusted()` adds caps on sizes for network input
   ([limits](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/guide.md#limits-and-untrusted-input)).
 - **Drop-in modules for PyYAML and ruamel.yaml.** Change one import and keep
   your calls; the guides for

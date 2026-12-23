@@ -32,7 +32,7 @@ The first release.
 - `Limits`, with defaults on every read, `Limits.untrusted()` for input you don't control and
   `Limits.none()` ([limits](docs/guide.md#limits-and-untrusted-input)). Edits and patches of a
   document are held to its depth, input size and scalar size limits on both backends, and
-  `Limits.key_collisions`, on in `Limits.untrusted()`, refuses keys chosen to collide.
+  `Limits.key_collisions`, on in `Limits.untrusted()`, bounds how far a mapping's keys may collide.
 - `YAMLError`, a `ValueError`, with `ParseError`, `LimitError`, `PatchError` and
   `StaleViewError`, each with `category`, `line` and `column` ([errors](docs/guide.md#errors)).
 - A native backend built on oneyaml for Rust and a pure-Python backend, chosen at import or with

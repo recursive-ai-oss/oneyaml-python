@@ -91,7 +91,7 @@ print(yaml.safe_load("origin: !point {x: 0, y: 0}\n"))
 
 ### Safety
 
-- **Nothing is ever constructed by running code.** `Loader`, `FullLoader` and `UnsafeLoader` read
+- **No tag runs code on its own.** `Loader`, `FullLoader` and `UnsafeLoader` read
   the same safe types as `SafeLoader`, and a `!!python/...` tag is a `ConstructorError`. A
   constructor your program registers for such a tag is still called.
 - **Limits stay on.** The limits of [`oneyaml.Limits`](guide.md#limits-and-untrusted-input)

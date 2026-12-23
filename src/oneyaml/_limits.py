@@ -36,8 +36,8 @@ class Limits:
     Args:
         depth: nesting of collections; an alias to a collection counts at the depth it is used.
         alias_nodes: nodes that aliases may stand for in one document. An alias shares the
-            object it names, but is charged what a copy would hold, so a small input cannot
-            describe an enormous value. An int, or ``(factor, floor)`` for
+            object it names, but is charged what a copy would hold, so what a small input
+            can expand to is bounded. An int, or ``(factor, floor)`` for
             ``max(factor x nodes of the document, floor)``.
         alias_bytes: the same for bytes of scalar text; an int, or ``(factor, floor)`` of the
             bytes of the document read so far.

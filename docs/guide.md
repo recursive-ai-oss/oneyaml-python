@@ -275,10 +275,12 @@ tags:
 
 ## Limits and untrusted input
 
-Every read runs under resource limits, so a small input cannot make a huge value or a deep
-recursion. `oneyaml.Limits()` holds the defaults: nesting depth, alias expansion and the digits of
-an integer are bounded. For input you don't control, pass `Limits.untrusted()`, which also bounds
-the input size, the size of one scalar and the number of documents:
+Every read runs under resource limits. They bound what a text can cost; a service that reads other
+people's input should still run with its own memory and time limits, and
+[SECURITY.md](../SECURITY.md#reporting-a-vulnerability) says what we treat as a security bug.
+`oneyaml.Limits()` holds the defaults: nesting depth, alias expansion and the digits of an integer
+are bounded. For input you don't control, pass `Limits.untrusted()`, which also bounds the input
+size, the size of one scalar and the number of documents:
 
 ```python
 import oneyaml

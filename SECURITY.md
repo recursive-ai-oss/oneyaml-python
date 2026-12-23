@@ -17,7 +17,8 @@ expected. A reproduction that is a few lines of YAML or Python is the most usefu
 send.
 
 A crash of the interpreter, a hang, or memory use out of proportion to the input is a bug in this
-library and a valid report, whether or not you can show it is exploitable.
+library and a valid report, whether or not you can show it is exploitable, unless it is one of the
+[known limits](#what-it-does-not-promise) below.
 
 ## What the library promises
 
@@ -28,7 +29,7 @@ library and a valid report, whether or not you can show it is exploitable.
   is an error.
 - **Bounds by default.** Nesting depth, alias expansion and the digits of an integer are bounded
   on every read unless you pass `Limits.none()`. An alias is charged for what a copy of its target
-  would hold, so a small input cannot describe an enormous value.
+  would hold, so a small input cannot expand past the alias budget.
 - **More bounds with `Limits.untrusted()`.** Input size, scalar size and documents per stream are
   bounded only when you select `Limits.untrusted()`, which also tightens the default bounds.
   Select it for any input you do not control, and adjust it to your data with `replace`
@@ -51,6 +52,9 @@ These are known limits, not bugs.
 - Without `Limits.untrusted()`, there is no cap on input size, documents per stream or scalar
   length, and memory grows with the input. A `Document` keeps the text and an index of it, which
   takes more memory than the text.
+- Without `Limits.untrusted()`, or `key_collisions` set, a mapping whose keys were chosen to
+  collide in Python's hash table can make a read slow, as it can for any `dict` built from such
+  keys.
 - `Limits.none()` removes every bound, alias expansion included. Never use it on input you do not
   trust.
 - `dumps` writes a value that is shared in several places once per place, as `json.dumps` does,

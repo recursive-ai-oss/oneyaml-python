@@ -119,7 +119,8 @@ def loads(
     is 755, a timestamp is text).
 
     Args:
-        limits: resource limits (see :class:`Limits`); the defaults refuse hostile input.
+        limits: resource limits (see :class:`Limits`); the defaults bound nesting,
+            aliases and long integers.
         merge_keys: apply YAML 1.1 merge keys. A ``<<`` key whose value is a mapping (or a
             list of mappings) adds that mapping's entries to the one that holds it; the
             mapping's own entries win, and in a list the first mapping wins. YAML 1.2 has no
