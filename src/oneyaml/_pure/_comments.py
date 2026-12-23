@@ -108,6 +108,7 @@ def adopt(doc: Doc, fresh: Doc) -> None:
         setattr(doc, name, getattr(fresh, name))
     doc.amap = None
     doc.exp = None
+    doc.memo = None
 
 
 def same_data(a: Doc, b: Any) -> bool:

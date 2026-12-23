@@ -273,18 +273,11 @@ def _shown(tok: Any) -> str:
 
 def item_at(doc: Doc, row: int, index: int) -> tuple[int, int]:
     """The row of the ``index``-th item of a sequence and the end of the item before it."""
-    sz = doc.sz
-    en = doc.en
-    j = row + 1
-    end = row + sz[row]
-    pe = doc.st[row]
-    while j < end:
-        if index == 0:
-            return j, pe
-        index -= 1
-        pe = en[j]
-        j += sz[j]
-    return -1, pe
+    known = T.starts(doc, row, index + 1 if index >= 0 else len(doc.kind))
+    n = len(known)
+    if 0 <= index < n and known[index] < row + doc.sz[row]:
+        return known[index], doc.en[known[index - 1]] if index else doc.st[row]
+    return -1, doc.en[known[n - 2]] if n > 1 else doc.st[row]
 
 
 def members(doc: Doc, row: int) -> list[tuple[int, int]]:
@@ -554,6 +547,7 @@ def splice(
             en[r] = e + delta
     doc.amap = None
     doc.exp = None
+    doc.memo = None
 
 
 def set_start(doc: Doc, anc: list[int], old: int, new: int) -> None:

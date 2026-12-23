@@ -74,6 +74,7 @@ class Snapshot:
         (d.kind, d.ps, d.st, d.en, d.sz, d.sty, d.anc, d.tag, d.val) = self.lists
         d.amap = None
         d.exp = None
+        d.memo = None
 
 
 def data_equal(a: Any, b: Any) -> bool:

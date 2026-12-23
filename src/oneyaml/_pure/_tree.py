@@ -67,7 +67,7 @@ class Doc:
 
     __slots__ = (
         "amap", "anc", "bounds", "collisions", "en", "exp", "kind", "ps", "st", "sty", "sz", "tag",
-        "text", "val",
+        "text", "val", "memo",
     )  # fmt: skip
 
     def __init__(self, text: str) -> None:
@@ -83,6 +83,12 @@ class Doc:
         self.val: list[str | None] = []  # scalar text, or the name an alias uses
         self.amap: dict[int, int] | None = None  # alias row -> the row it stands for
         self.exp: tuple[list[int], list[int]] | None = None  # nodes and bytes a copy would hold
+        # What reads have worked out about the rows, so that the next read need not walk them
+        # again; made on first use and dropped, like the two above, whenever the rows change.
+        # ``row`` -> the child starts of that collection (see ``starts``), ``~row`` -> the
+        # names of that mapping (see ``find_entry``), ``_FORMS, row`` -> its other scalar keys,
+        # ``None`` -> whether there is an alias anywhere.
+        self.memo: dict | None = None
         self.bounds: Any = None  # the limits of the edit that is running (see ``_bounds``)
         self.collisions: int | None = None  # ``Limits.key_collisions`` of the stream
 
@@ -542,6 +548,36 @@ def follow(doc: Doc, row: int) -> int:
     return row
 
 
+def _memo(doc: Doc) -> dict:
+    memo = doc.memo
+    if memo is None:
+        memo = doc.memo = {}
+    return memo
+
+
+def starts(doc: Doc, row: int, upto: int) -> list[int]:
+    """Where the children of the collection ``row`` begin, at least as far as child ``upto``.
+    A list that holds them all ends with the row after the collection. What has been walked is
+    kept, so that reading every item in turn walks the rows once."""
+    memo = _memo(doc)
+    known = memo.get(row)
+    if known is None:
+        known = memo[row] = [row + 1]
+    have = len(known)
+    if have > upto:
+        return known
+    sz = doc.sz
+    end = row + sz[row]
+    j = known[have - 1]
+    more = []
+    while j < end and have + len(more) <= upto:
+        j += sz[j]
+        more.append(j)
+    # Put in place in one step: a second reader doing the same leaves the list right.
+    known[have:] = more
+    return known
+
+
 def children(doc: Doc, row: int) -> list[int]:
     """The child rows of a collection row (keys and values alternate in a mapping)."""
     out = []
@@ -664,7 +700,13 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
     j = row + 1
     end = row + sz[row]
     if type(tok) is str:
-        while j < end:
+        memo = _memo(doc)
+        known = memo.get(~row)
+        if known is None:
+            known = memo[~row] = [j, {}]  # how far the names have been read, and the names
+        j, names = known
+        found = names.get(tok)
+        while found is None and j < end:
             v = j + sz[j]
             t = follow(doc, j)
             if kind[t] == K_SCALAR:
@@ -672,10 +714,16 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
                     kv = scalar_value(doc, t, None)
                 except (Fail, _Fail, ValueError):
                     kv = _NOPE
-                if type(kv) is str and kv == tok:
-                    return v, j
+                if type(kv) is str:
+                    names.setdefault(kv, j)
+                    if kv == tok:
+                        found = j
             j = v + sz[v]
-        return -1, -1
+            known[0] = j
+        return (-1, -1) if found is None else (found + sz[found], found)
+    if type(tok) in _SIMPLE:
+        hit = _forms(doc, row).get(_form(tok), (-1, -1))
+        return hit
     hits = []
     collection = isinstance(tok, (tuple, FrozenMapping)) or (
         isinstance(tok, Tagged) and not isinstance(tok.value, str)
@@ -708,6 +756,46 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
 
 
 _NOPE = object()
+_SIMPLE = frozenset({int, float, bool, type(None)})
+_FORMS = "forms"
+
+
+def _form(v: Any) -> tuple[type, Any]:
+    """A scalar that is no string as a dict key: equal as ``strict_eq`` has it. Numbers go by
+    their digits, because a text could choose integers whose hashes all collide."""
+    t = type(v)
+    if t is int:
+        return t, hex(v)
+    if t is float:
+        return t, repr(v + 0.0)  # ``-0.0`` is ``0.0``; every NaN is one key
+    return t, v
+
+
+def _forms(doc: Doc, row: int) -> dict:
+    """The entries of the mapping ``row`` whose keys are such scalars: form -> ``(value row,
+    key row)``, or ``(-2, -2)`` where two keys read alike."""
+    memo = _memo(doc)
+    forms = memo.get((_FORMS, row))
+    if forms is None:
+        sz = doc.sz
+        forms = {}
+        j = row + 1
+        end = row + sz[row]
+        while j < end:
+            v = j + sz[j]
+            t = follow(doc, j)
+            if doc.kind[t] == K_SCALAR:
+                try:
+                    kv = exact_scalar(doc, t, None, {})
+                except (Fail, _Fail, ValueError):
+                    kv = _NOPE
+                if type(kv) in _SIMPLE:
+                    form = _form(kv)
+                    forms[form] = (-2, -2) if form in forms else (v, j)
+            j = v + sz[v]
+        memo[_FORMS, row] = forms  # only when complete, for a second reader
+    return forms
+
 
 _DEFAULT_LIMITS = Limits()
 
@@ -730,13 +818,7 @@ def find_item(doc: Doc, row: int, index: int) -> int:
 
 def count_items(doc: Doc, row: int) -> int:
     """How many items a collection row holds (mapping entries are counted by their pairs)."""
-    sz = doc.sz
-    j = row + 1
-    end = row + sz[row]
-    n = 0
-    while j < end:
-        n += 1
-        j += sz[j]
+    n = len(starts(doc, row, len(doc.kind))) - 1
     return n // 2 if doc.kind[row] == K_MAP else n
 
 
@@ -879,7 +961,11 @@ def value_of(
     try:
         if kind[row] == K_ALIAS:
             row = alias_map(doc)[row]
-        if K_ALIAS not in kind:
+        memo = _memo(doc)
+        aliased = memo.get(None)
+        if aliased is None:
+            aliased = memo[None] = K_ALIAS in kind
+        if not aliased:
             return _walk(doc, row, cap, {}, {}, None, None, read)
         am = alias_map(doc)
         nodes, size = expansion(doc)
