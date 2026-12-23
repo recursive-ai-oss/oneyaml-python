@@ -33,6 +33,7 @@ from ._parser import (
     SCALAR,
     SEQ_END,
     SEQ_START,
+    empty_key_offset,
     linecol,
     parse_events,
 )
@@ -102,6 +103,7 @@ def parse(data: Any, limits: Any, schema: str = "core", multi: bool = True) -> P
         (nf, nfloor, bf, bfloor),
         limits.key_collisions,
     )
+    events: list[tuple] = []
     try:
         try:
             events = parse_events(text, sys.maxsize if depth >= _NONE else depth)
@@ -111,13 +113,14 @@ def parse(data: Any, limits: Any, schema: str = "core", multi: bool = True) -> P
             # that comes before the syntax error first.
             raw = exc.__dict__.pop("raw_events", None)
             if raw:
+                events = raw
                 _check_key_depth(text, raw, multi, args, schema)
                 _build(text, raw, multi, *args, partial=True, schema=schema)
             raise
         if scalar_size < _NONE or documents < _NONE:
             _check_sizes(events, scalar_size, documents)
     except Fail as exc:
-        raise _fail_error(text, exc) from None
+        raise _fail_error(text, exc, events) from None
     return Parsed(text, events, args)
 
 
@@ -132,7 +135,7 @@ def build(parsed: Parsed, multi: bool, schema: str = "core", hooks: tuple | None
             _check_key_depth(parsed.text, parsed.events, multi, parsed.args, schema)
         except Fail as first:
             fault = first
-        raise _fail_error(parsed.text, fault) from None
+        raise _fail_error(parsed.text, fault, parsed.events) from None
     if multi:
         return docs
     return docs[0] if docs else None
@@ -215,8 +218,10 @@ def _check_key_depth(text: str, events: list[tuple], multi: bool, args: tuple, s
     raise Fail(f"a mapping key nests deeper than {KEY_DEPTH} levels", "limit", offset)
 
 
-def _fail_error(text: str, exc: Fail) -> YAMLError:
+def _fail_error(text: str, exc: Fail, events: list[tuple]) -> YAMLError:
     off = exc.offset
+    if type(off) is _EmptyKey:
+        off = empty_key_offset(text, events, off.event)
     line, col = linecol(text, 0 if off is None else off)
     return make_error(exc.message, exc.category, line, col, off)
 
@@ -636,17 +641,17 @@ def _map_slow(ks, vs, e0, events, info, wide, strict=True, cap=None):
                     _key_offset(events, e0, i),
                 )
             ks[i] = freeze(k, sys.maxsize, sys.maxsize)[0]
-        elif t is float and id(k) in wide:
+    if cap is not None and len(ks) > FREE:
+        _check_keys(ks, events, e0, cap)
+    d: dict[Any, Any] = {}
+    for i, k in enumerate(ks):
+        if wide and type(k) is float and id(k) in wide:
             raise Fail(
                 "a float key is outside the range of a double and cannot be told apart "
                 "from its neighbours there",
                 "limit",
                 _key_offset(events, e0, i),
             )
-    if cap is not None and len(ks) > FREE:
-        _check_keys(ks, events, e0, cap)
-    d: dict[Any, Any] = {}
-    for i, k in enumerate(ks):
         if not strict:
             try:
                 d[k] = vs[i]
@@ -686,6 +691,13 @@ def _check_keys(ks: list, events: list[tuple], e0: tuple, cap: int) -> None:
         raise Fail(MESSAGE, "limit", _key_offset(events, e0, index))
 
 
+class _EmptyKey(int):
+    """The offset of an empty key as its event has it, with the event's index: the report looks
+    at the text for where the key is."""
+
+    event: int
+
+
 def _key_offset(events: list[tuple], e0: tuple, index: int) -> int:
     """The offset of the ``index``-th key of the mapping that began with event ``e0``.
 
@@ -693,7 +705,7 @@ def _key_offset(events: list[tuple], e0: tuple, index: int) -> int:
     pos = next(i for i, ev in enumerate(events) if ev is e0)
     depth = 0
     item = 0
-    for ev in islice(events, pos + 1, None):
+    for i, ev in enumerate(islice(events, pos + 1, None), pos + 1):
         kind = ev[0]
         if kind in (MAP_END, SEQ_END):
             if depth == 0:
@@ -702,7 +714,11 @@ def _key_offset(events: list[tuple], e0: tuple, index: int) -> int:
             continue
         if depth == 0:
             if item == 2 * index:
-                return ev[1]
+                if kind == SCALAR and ev[2] == ev[3] and ev[6] == ":":
+                    off = _EmptyKey(ev[2])
+                    off.event = i
+                    return off
+                return ev[1] if kind == ALIAS else ev[2]
             item += 1
         if kind in (MAP_START, SEQ_START):
             depth += 1

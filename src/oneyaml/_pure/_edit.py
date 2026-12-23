@@ -320,22 +320,16 @@ def colon_after(doc: Doc, key: int, mcol: int | None = None) -> int:
 
 
 def entry_start(doc: Doc, key: int) -> int:
-    """Where an entry begins: its ``?`` for an explicit key, else its key."""
+    """Where an entry begins: its ``?`` for an explicit key, which may stand on an earlier line
+    than the key, else the key."""
     text = doc.text
-    p = doc.ps[key]
-    j = p
+    start = doc.ps[key]
+    j = start
     while j > 0 and text[j - 1] in " \t":
         j -= 1
     if j > 0 and text[j - 1] == "?" and (j - 1 == 0 or text[j - 2] in " \t\r\n[{,-"):
         return j - 1
-    return p
-
-
-def explicit_start(doc: Doc, key: int) -> int:
-    """``entry_start``, also finding a ``?`` that stands on an earlier line than its key."""
-    start = entry_start(doc, key)
-    text = doc.text
-    if start != doc.ps[key] or not only_blanks_before(text, start):
+    if not only_blanks_before(text, start):
         return start
     a = line_start(text, start)
     while a > 0:
@@ -343,8 +337,14 @@ def explicit_start(doc: Doc, key: int) -> int:
         line = text[a : line_end(text, a)]
         bare = line.split("#", 1)[0].rstrip(" \t")
         if bare:
-            if bare == "?" or bare.endswith((" ?", "\t?")):
-                return a + len(bare) - 1
+            q = a + len(bare) - 1
+            mark = bare.endswith("?") and (len(bare) == 1 or bare[-2] in " \t[{,")
+            # Not one that ends a plain scalar, as in "a: what ?".
+            if mark and not any(
+                k == K_SCALAR and st <= q < en
+                for k, st, en in zip(doc.kind, doc.st, doc.en, strict=True)
+            ):
+                return q
             break
     return start
 
@@ -470,7 +470,9 @@ def splice(
     text = doc.text
     # A line that follows the change must still start a line. Every writer above sees to that;
     # this refuses the edit, rather than join two lines, should one of them ever not.
-    if b < len(text) and b and text[b - 1] in "\r\n":
+    # A flow collection has no lines to keep apart: an entry may go at the start of one.
+    inside_flow = a == b and anc and doc.sty[anc[-1]] == "f"
+    if b < len(text) and b and text[b - 1] in "\r\n" and not inside_flow:
         before = new[-1] if new else text[a - 1] if a else "\n"
         if before not in "\r\n\ufeff":
             raise refuse("other", "the edit would not read back")
@@ -1398,7 +1400,7 @@ def insert_entry(doc: Doc, loc: Loc, index: int, key: Any, value: Any) -> None:
         _insert_flow(doc, p, anc, index, key, value)
         return
     lk, lv = ents[index]
-    start = explicit_start(doc, lk)
+    start = entry_start(doc, lk)
     kcol = col(text, start)
     lay = make_layout(doc, p, anc, lv)
     own_line = only_blanks_before(text, start)
@@ -1418,6 +1420,17 @@ def insert_entry(doc: Doc, loc: Loc, index: int, key: Any, value: Any) -> None:
     splice(doc, pos, pos, new, lk, lk, rows, anc)
     if index == 0 and own_line:
         set_start(doc, anc, old_st, pos + kcol)
+
+
+def _bare_mark(doc: Doc, kid: int, is_map: bool) -> bool:
+    """Whether a flow member or item ends in its ``?``: an empty key with an empty value. The
+    ``?`` needs white space after it, so no ``,``, ``}`` or ``]`` may be written against it."""
+    if not is_map:
+        if doc.sty[kid] != "p":
+            return False
+        kid += 1
+    end = doc.en[kid + doc.sz[kid]]
+    return doc.st[kid] == doc.en[kid] == end and doc.text[end - 1] == "?"
 
 
 def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, value: Any) -> None:
@@ -1443,14 +1456,14 @@ def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, 
         row_at = p + 1
     elif index is None or index >= len(kids):
         a = kids[-1][1]
-        new = ", " + item
+        new = (" , " if _bare_mark(doc, kids[-1][2], is_map) else ", ") + item
         row_at = p + n
     else:
         a = kids[index][0]
         new = item + ", "
         row_at = kids[index][2]
     snippet = item
-    off = a + (2 if new.startswith(", ") else 0)
+    off = a + new.index(item)
     if is_map:
         txt = "{" + snippet + "}"
         d = snippet_rows(txt, 0, off - 1)
@@ -1734,9 +1747,13 @@ def _remove_flow(doc: Doc, loc: Loc, lo: int, hi: int, is_map: bool) -> None:
     s, e = spans[idx]
     if idx < len(spans) - 1:
         a, b = s, spans[idx + 1][0]
+        new = ""
     else:
         a, b = spans[idx - 1][1], e
-    splice(doc, a, b, "", lo, hi, None, anc)
+        prev = ents[idx - 1][0] if is_map else kids[idx - 1]
+        spaced = doc.text[b : b + 1] in (" ", "\t", "\r", "\n")
+        new = " " if not spaced and _bare_mark(doc, prev, is_map) else ""
+    splice(doc, a, b, new, lo, hi, None, anc)
 
 
 def _braces_for_pair(doc: Doc, p: int, anc: list[int]) -> None:
@@ -1750,8 +1767,11 @@ def _braces_for_pair(doc: Doc, p: int, anc: list[int]) -> None:
     for name in ("ps", "st", "en"):
         col_ = getattr(rows, name)
         col_[1:] = [x + 1 for x in col_[1:]]
-    rows.ps[0], rows.st[0], rows.en[0], rows.sty[0] = s, s, e + 2, "f"
-    splice(doc, s, e, "{" + doc.text[s:e] + "}", p, p + size, rows, anc, (e, e + 2))
+    # A "?" with nothing after it needs white space before the "}".
+    close = " }" if doc.text[s:e] == "?" else "}"
+    end = e + 1 + len(close)
+    rows.ps[0], rows.st[0], rows.en[0], rows.sty[0] = s, s, end, "f"
+    splice(doc, s, e, "{" + doc.text[s:e] + close, p, p + size, rows, anc, (e, end))
 
 
 def _replace_pair(doc: Doc, pl: Loc, p: int) -> None:

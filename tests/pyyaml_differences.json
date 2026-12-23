@@ -265,6 +265,13 @@
   ],
   "reason": "PyYAML rejects input that YAML 1.2 accepts"
  },
+ "own/parse/tab-and-printable-non-ascii-in-a-block-scalar": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML takes U+0085 for a line break, as YAML 1.1 did; in 1.2 it is content"
+ },
  "own/parse/tab-before-a-document-marker-makes-it-text": {
   "backends": [
    "pure",

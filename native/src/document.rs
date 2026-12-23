@@ -923,8 +923,17 @@ pub fn parse(
         let lim = Lim::from_py(limits)?;
         let bytes = input_bytes(py, data, lim.input)?;
         let settings = lim.settings();
+        // A `str` is already decoded: only bytes are looked at for their encoding, or a NUL
+        // early in a `str` would make it read as UTF-16 or UTF-32.
+        let text = match data.is_instance_of::<PyString>() {
+            true => std::str::from_utf8(&bytes).ok(),
+            false => None,
+        };
         // The parse touches no Python object, so other threads may run meanwhile.
-        let parsed = py.detach(|| Stream::from_slice_with(&bytes, &settings));
+        let parsed = py.detach(|| match text {
+            Some(text) => Stream::parse_with(text, &settings),
+            None => Stream::from_slice_with(&bytes, &settings),
+        });
         match parsed {
             Ok(stream) => {
                 let encoding = match stream.document(0).map(|d| d.encoding()) {
@@ -952,12 +961,15 @@ pub fn parse(
                     lim,
                 })
             }
-            Err(e) => Err(match decode_strict(&bytes) {
-                Err(bad) => {
-                    let (diag, so_far) = *bad;
-                    encoding_error(py, &diag.message, diag.primary.span.start, &so_far, None)
-                }
-                Ok(d) => to_pyerr(py, d.text(), engine_fail(&e), None),
+            Err(e) => Err(match text {
+                Some(text) => to_pyerr(py, text, engine_fail(&e), None),
+                None => match decode_strict(&bytes) {
+                    Err(bad) => {
+                        let (diag, so_far) = *bad;
+                        encoding_error(py, &diag.message, diag.primary.span.start, &so_far, None)
+                    }
+                    Ok(d) => to_pyerr(py, d.text(), engine_fail(&e), None),
+                },
             }),
         }
     })

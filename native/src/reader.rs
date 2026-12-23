@@ -170,6 +170,8 @@ pub struct Builder<'py, 's> {
     key_hits: usize,
     keys_off: bool,
     nan: Option<Bound<'py, PyAny>>,
+    /// The floats read so far that a double cannot hold.
+    wide: Vec<Bound<'py, PyAny>>,
     /// Nodes of the current document so far, and what aliases have been charged.
     nodes: usize,
     charged_nodes: usize,
@@ -290,6 +292,7 @@ impl<'py, 's> Builder<'py, 's> {
             key_hits: 0,
             keys_off: false,
             nan: None,
+            wide: Vec::new(),
             nodes: 0,
             charged_nodes: 0,
             charged_bytes: 0,
@@ -530,9 +533,16 @@ impl<'py, 's> Builder<'py, 's> {
                 };
                 (make.call1((&*text,))?, 0)
             }
-            // Base 1: a float out of range (see `ops`). Only loads that call no function get
-            // here with one.
-            Op::Num(_, 1, _) => return Err(Fail::Fallback),
+            // Base 1: a float a double cannot hold (see `ops`). It stays infinity or zero,
+            // and is remembered: it cannot be told apart from its neighbours as a key.
+            Op::Num(text, 1, _) => {
+                let Some(f) = crate::scalar::float(&text) else {
+                    return Err(Fail::new("other", "unexpected node", self.doc_start));
+                };
+                let value = PyFloat::new(py, f).into_any();
+                self.wide.push(value.clone());
+                (value, 0)
+            }
             Op::Num(text, base, _) => {
                 let n = text.len();
                 (self.big_int(&text, base)?, n)
@@ -930,6 +940,7 @@ impl<'py, 's> Builder<'py, 's> {
             hooks,
             late,
             lim,
+            wide,
             ..
         } = self;
         let Some(f) = stack.last_mut() else {
@@ -956,6 +967,14 @@ impl<'py, 's> Builder<'py, 's> {
                             _ => pending_merges.push((depth, vec![(obj, kat)])),
                         }
                         return Ok(());
+                    }
+                    if !wide.is_empty() && wide.iter().any(|w| w.is(&k)) {
+                        return Err(Fail::new(
+                            "limit",
+                            "a float key is outside the range of a double and cannot be told \
+                             apart from its neighbours there",
+                            kat,
+                        ));
                     }
                     if lim.collisions != usize::MAX {
                         f.keys.admit(dict, &k, lim.collisions, kat)?;

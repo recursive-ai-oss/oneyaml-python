@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import re
 import struct
+from itertools import islice
 from typing import Any
 
 from .._errors import YAMLError, make_error
 from .._hashes import FREE, MESSAGE, colliding_key, tagged_collides
 from .._limits import _NONE
 from .._types import FrozenMapping, Tagged, freeze
+from ._construct import parse as read
 from ._decode import detect
 from ._parser import (
     ALIAS,
@@ -35,6 +37,7 @@ from ._parser import (
     SCALAR,
     SEQ_END,
     SEQ_START,
+    empty_key_offset,
     linecol,
     parse_events,
 )
@@ -353,7 +356,11 @@ def parse_stream(data: Any, limits: Any) -> Parsed:
             ) from None
     else:
         raise TypeError(f"YAML input must be bytes or str, not {type(data).__name__}")
-    events = parse_events(text, 1 << 62 if depth >= _NONE else depth)
+    try:
+        events = parse_events(text, 1 << 62 if depth >= _NONE else depth)
+    except YAMLError:
+        _repeated_key_first(data, limits)
+        raise
     if scalar_size < _NONE or documents < _NONE:
         count = 0
         for e in events:
@@ -379,8 +386,17 @@ def parse_stream(data: Any, limits: Any) -> Parsed:
         for doc in docs:
             doc.collisions = limits.key_collisions
     _check_tags(text, docs)
-    _check_keys(text, docs)
+    _check_keys(text, docs, events)
     return Parsed(docs, tail, codec, bom, limits)
+
+
+def _repeated_key_first(data: Any, limits: Any) -> None:
+    """A repeated key before a syntax error is what a read meets first, and so is reported."""
+    try:
+        read(data, limits)
+    except YAMLError as first:
+        if first.category == "duplicate-key":
+            raise first from None
 
 
 def _check_tags(text: str, docs: list[Doc]) -> None:
@@ -404,6 +420,17 @@ def _check_tags(text: str, docs: list[Doc]) -> None:
         base += len(doc.text)
 
 
+def _empty_key(text: str, events: list[tuple], docs: list[Doc], doc: Doc, row: int) -> int:
+    """Where the empty key of ``row`` is. Each node has a row, in the order of the events."""
+    before = row
+    for d in docs:
+        if d is doc:
+            break
+        before += len(d.kind)
+    nodes = (i for i, e in enumerate(events) if e[0] in (SCALAR, ALIAS, SEQ_START, MAP_START))
+    return empty_key_offset(text, events, next(islice(nodes, before, None)))
+
+
 def _unaligned(kv: Any) -> Any:
     """A key for finding duplicates that keys chosen to collide do not slow down: numbers as
     their bytes, whose hashes differ in every process."""
@@ -414,7 +441,7 @@ def _unaligned(kv: Any) -> Any:
     return kv
 
 
-def _check_keys(text: str, docs: list[Doc]) -> None:
+def _check_keys(text: str, docs: list[Doc], events: list[tuple]) -> None:
     """Refuse a mapping that has one key twice (``duplicate-key``) or two keys a Python mapping
     cannot tell apart (``1``, ``1.0``, ``true``), as ``loads`` does."""
     base = 0
@@ -468,10 +495,11 @@ def _check_keys(text: str, docs: list[Doc]) -> None:
                         # 1, 1.0 and true are three keys in a document: the type is part of it
                         ident = (type(kv), kv if doc.collisions is None else _unaligned(kv))
                         if ident in seen:
-                            raise _err(
-                                text, base + doc.st[j], "the mapping has a duplicate key",
-                                "duplicate-key",
-                            )  # fmt: skip
+                            off = base + doc.st[j]
+                            if kind[j] == K_SCALAR and doc.st[j] == doc.en[j] and sty[j] == ":":
+                                off = _empty_key(text, events, docs, doc, j)
+                            raise _err(text, off, "the mapping has a duplicate key",
+                                       "duplicate-key")  # fmt: skip
                         seen[ident] = (kv, j)
                 j = v + sz[v]
         base += len(doc.text)

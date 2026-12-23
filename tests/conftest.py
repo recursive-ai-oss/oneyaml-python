@@ -53,17 +53,46 @@ def pytest_collection_modifyitems(items):
 # passes, the run fails, and the entry is deleted here.
 NATIVE_ENGINE_DEVIATIONS = {
     # (test, input): why
-    # The engine reads a float key past the range of a double as infinity (or zero), so such
-    # keys are duplicates of each other; the kit allows a limit error and forbids the duplicate
-    # (its cases for this are patches, which match keys by text and pass; none loads the keys).
-    ("test_float_keys_outside_a_double_are_a_limit", "1e400: a\n.inf: b\n"): (
-        "own:schema/finite-float-key-and-infinity-are-not-duplicates"
+    # "?" followed by a flow indicator is read as an explicit key.
+    (
+        "test_a_question_mark_needs_white_space_in_flow",
+        "{? a: b, ?}",
+    ): "the native engine accepts it",
+    ("test_a_question_mark_needs_white_space_in_flow", "{?}"): "the native engine accepts it",
+    ("test_a_question_mark_needs_white_space_in_flow", "[?]"): "the native engine accepts it",
+    ("test_a_question_mark_needs_white_space_in_flow", "{?, a}"): "the native engine accepts it",
+    ("test_a_question_mark_needs_white_space_in_flow", "[?[a]]"): "the native engine accepts it",
+    # A mark right after "-" keeps the engine from seeing the sequence entry.
+    ("test_where_a_stray_mark_is_refused", "-\ufeff a\n"): "the native engine points at the dash",
+    ("test_where_a_stray_mark_is_refused", "-\ufeff\n"): "the native engine points at the dash",
+    # The engine points at the "*" of an alias with no name, though at the missing name for "&".
+    ("test_an_alias_without_a_name", "*"): "the native engine points at the star",
+    ("test_an_alias_without_a_name", "a: *\n"): "the native engine points at the star",
+    # The engine refuses these, but on an earlier line than the tab.
+    ("test_a_tab_line_after_a_block_scalar_ends_the_document", "a: |\n  x\n\t\nb: 1\n"): (
+        "the native engine points before the tab"
     ),
-    ("test_float_keys_outside_a_double_are_a_limit", "1e400: a\n2e400: b\n"): (
-        "own:schema/keys-of-overflowing-floats-with-different-values-are-not-duplicates"
+    ("test_a_tab_line_after_a_block_scalar_ends_the_document", "- |\n x\n\t\n- 1\n"): (
+        "the native engine points before the tab"
     ),
-    ("test_float_keys_outside_a_double_are_a_limit", "1e-400: a\n2e-400: b\n"): (
-        "own:schema/keys-of-underflowing-floats-with-different-values-are-not-duplicates"
+    ("test_a_tab_line_after_a_block_scalar_ends_the_document", "a: >-\n  x\n \t\n\nb: 1\n"): (
+        "the native engine points before the tab"
+    ),
+    (
+        "test_a_tab_line_after_a_block_scalar_ends_the_document",
+        "k:\n  - |+\n    x\n  \t\n  - y\n",
+    ): ("the native engine points before the tab"),
+    (
+        "test_a_tab_line_after_a_block_scalar_ends_the_document",
+        "a:\n  b: >\n    x\n\t\n# c\nd: 1\n",
+    ): ("the native engine points before the tab"),
+    (
+        "test_a_tab_line_after_a_block_scalar_ends_the_document",
+        "a: |\r\n  x\r\n\t\r\nb: 1\r\n",
+    ): ("the native engine points before the tab"),
+    # The engine's document reader compares keys without looking at their range.
+    ("test_a_document_refuses_a_key_no_double_can_hold", "1e400: a\nb: 1\n"): (
+        "the native engine's documents accept it"
     ),
     # One test over several inputs. `? a` / `? b` / `c`: the engine stops before the empty value
     # of the last key, the pure parser reports it first (the error is the same).
@@ -74,6 +103,41 @@ NATIVE_ENGINE_DEVIATIONS = {
 # Document tests on which the native engine differs (the pure backend passes them), keyed by
 # test name and parameter id.
 NATIVE_DOCUMENT_DEVIATIONS = {
+    # The engine writes "," or a closing bracket right after the "?" of an empty explicit key,
+    # and reads that back.
+    **{
+        (test, "native-" + case): 'the native engine writes no white space after "?"'
+        for tests, cases in (
+            (
+                (
+                    "test_an_add_after_an_empty_explicit_key_keeps_its_white_space",
+                    "test_a_ruamel_add_after_an_empty_explicit_key_keeps_its_white_space",
+                ),
+                (
+                    "{a: 1, ? }",
+                    "{? }",
+                    "{?\\n}",
+                    "{\\n? explicit: entry,\\nimplicit: entry,\\n?\\n}\\n",
+                ),
+            ),
+            (
+                ("test_no_edit_writes_against_an_empty_explicit_key",),
+                (
+                    "{? , b: 1}-path0-b-None",
+                    "[? , a]-path1-1-None",
+                    "[?\\n]-path2-None-N",
+                    "[a, ? ]-path3-None-1",
+                    "[? ]-path4-None-1",
+                ),
+            ),
+            (
+                ("test_a_member_inserted_before_an_empty_explicit_key_of_a_pair",),
+                ("[? ]", "[a, ? ]"),
+            ),
+        )
+        for test in tests
+        for case in cases
+    },
     # The engine refuses this edit as one that would not read back. Kit case:
     # own:edit/set-value-of-a-flow-key-with-an-empty-value
     (
@@ -112,7 +176,12 @@ NATIVE_DOCUMENT_DEVIATIONS = {
     },
 }
 
-_DEVIATION_MODULES = ("test_pure_events", "test_load", "test_load_edges")
+_DEVIATION_MODULES = (
+    "test_pure_events",
+    "test_load",
+    "test_load_edges",
+    "test_reading_agrees",
+)
 
 
 def _native_engine_deviation(item):

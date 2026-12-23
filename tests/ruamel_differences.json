@@ -71,9 +71,6 @@
   "native": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types",
   "pure": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types"
  },
- "rt:own/edit/keep-utf-16be-without-bom": {
-  "native": "ruamel rejects input that YAML 1.2 accepts"
- },
  "rt:own/edit/patch-copy-of-alias-past-anchor-is-bounded": {
   "native": "the limits refuse input that ruamel builds",
   "pure": "the limits refuse input that ruamel builds"
@@ -201,9 +198,6 @@
  "rt:own/roundtrip/trailing-spaces-and-blank-lines": {
   "native": "ruamel rejects input that YAML 1.2 accepts",
   "pure": "ruamel rejects input that YAML 1.2 accepts"
- },
- "rt:own/roundtrip/utf-32be-without-bom": {
-  "native": "ruamel rejects input that YAML 1.2 accepts"
  },
  "rt:own/safety/alias-bomb-events-stay-unexpanded": {
   "native": "the limits refuse input that ruamel builds",
@@ -1497,9 +1491,6 @@
   "native": "ruamel writes a document that does not read back; oneyaml does it",
   "pure": "ruamel writes a document that does not read back; oneyaml does it"
  },
- "literal:yts/Y79Y/001": {
-  "native": "ruamel does it; oneyaml refuses: tabs cannot be used for block indentation"
- },
  "eol-comment:yts/Y79Y/001": {
   "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
   "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
@@ -1945,5 +1936,41 @@
  "safe:own/parse/alias-to-its-own-sequence-used-as-a-mapping-key": {
   "native": "ruamel builds a collection that contains itself; oneyaml refuses",
   "pure": "ruamel builds a collection that contains itself; oneyaml refuses"
+ },
+ "safe:own/edit/remove-only-entry-of-a-mapping-with-a-local-tag-keeps-the-tag": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tab-and-printable-non-ascii-in-a-block-scalar": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/edit/remove-only-entry-of-a-mapping-with-a-local-tag-keeps-the-tag": {
+  "native": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types",
+  "pure": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types"
+ },
+ "rt:own/parse/tab-and-printable-non-ascii-in-a-block-scalar": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "literal:yts/DFF7": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:yts/DFF7": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/edit/remove-block-key-before-a-margin-colon": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/edit/remove-entry-leaves-a-comment-that-follows-a-blank-line": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "eol-comment:own/edit/set-literal-strip-to-empty-string-keeps-the-header": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "quoted:own/parse/margin-colon-after-a-block-scalar-key-belongs-to-the-outer-mapping": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
  }
 }

@@ -18,8 +18,9 @@
  "own/edit/keep-directives-and-start-marker|set-first-leaf": {
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
- "own/edit/keep-tag-on-parent|set-first-leaf": {
-  "pure": "the plain-data check does not model a kept tag or an alias target"
+ "own/edit/merge-patch-removes-an-anchor-whose-alias-the-patch-replaces|set-first-leaf": {
+  "native": "an anchor stays on a replaced node, so its aliases read the new value",
+  "pure": "an anchor stays on a replaced node, so its aliases read the new value"
  },
  "own/edit/patch-copies-of-written-out-aliases-are-charged|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
@@ -28,9 +29,6 @@
  "own/edit/replace-custom-tagged-scalar-then-edit-neighbour|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
   "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/edit/set-empty-value-of-explicit-key-on-next-line|del-first-key": {
-  "pure": "the engine edit does not read back as the edited data (wrong)"
  },
  "own/parse/anchor-and-alias|set-first-leaf": {
   "native": "the plain-data check does not model a kept tag or an alias target",
@@ -42,9 +40,6 @@
  },
  "own/parse/redefined-anchor-alias-is-the-latest-node|set-last-leaf-int": {
   "native": "the plain-data check does not model a kept tag or an alias target",
-  "pure": "the plain-data check does not model a kept tag or an alias target"
- },
- "own/roundtrip/anchors-aliases-and-tags|set-first-leaf": {
   "pure": "the plain-data check does not model a kept tag or an alias target"
  },
  "own/safety/long-anchor-name|set-first-leaf": {

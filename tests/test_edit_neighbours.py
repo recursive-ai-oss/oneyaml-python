@@ -4,9 +4,13 @@ Each case reads the whole output again and compares every value with the value b
 changed only where the edit was.
 """
 
+import io
+import re
+
 import pytest
 
 import oneyaml
+import oneyaml.compat.ruamel as ruamel
 from oneyaml import Flow, Folded, Literal, Tagged, YAMLError
 
 
@@ -162,9 +166,9 @@ def test_a_collection_for_an_explicit_key_without_a_colon(api, new):
 @pytest.mark.parametrize(
     ("src", "key"),
     [
-        ("{? a: b, ?}\n", None),
-        ("{a: 1, ?}\n", None),
-        ("[x, {?}]\n", None),
+        ("{? a: b, ? }\n", None),
+        ("{a: 1, ? }\n", None),
+        ("[x, {? }]\n", None),
         ("{&y , k: 1}\n", None),
         ("{!!null , k: 1}\n", None),
         ("? a\n?\n", None),
@@ -211,3 +215,128 @@ def test_a_read_after_a_styled_edit_is_exactly_str(api, src, new):
     for key in ("a", "n"):
         for got in (doc[key], doc.to_python()[key]):
             assert type(got if type(new) is not Flow else got[0]) is str
+
+
+# An explicit key with nothing after its "?": in a flow collection the "?" needs white space
+# before the "," or the bracket that follows it.
+BARE_MARK = re.compile(r"\?[,\[\]{}]")
+ADDS = [
+    "{a: 1, ? }",
+    "{? }",
+    "{\n? explicit: entry,\nimplicit: entry,\n?\n}\n",
+    "{?\n}",
+    "{a: 1, ? # c\n}",
+]
+
+
+@pytest.mark.parametrize("src", ADDS)
+def test_an_add_after_an_empty_explicit_key_keeps_its_white_space(api, src):
+    doc = oneyaml.parse(src)
+    want = doc.to_python() | {"zz_new": 1}
+    doc["zz_new"] = 1
+    assert oneyaml.loads(str(doc)) == want
+    assert not BARE_MARK.search(str(doc)), str(doc)
+
+
+@pytest.mark.parametrize("src", ADDS)
+def test_a_ruamel_add_after_an_empty_explicit_key_keeps_its_white_space(api, src):
+    yaml = ruamel.YAML()
+    data = yaml.load(src)
+    data["zz_new"] = 1
+    out = io.StringIO()
+    yaml.dump(data, out)
+    assert oneyaml.loads(out.getvalue())["zz_new"] == 1
+    assert not BARE_MARK.search(out.getvalue()), out.getvalue()
+
+
+# (source, path, index to remove or None to add an item, the new value)
+MARKS = [
+    ("{? , b: 1}", (), "b", None),
+    ("[? , a]", (), 1, None),
+    ("[?\n]", (), None, "N"),
+    ("[a, ? ]", (1,), None, 1),
+    ("[? ]", (0,), None, 1),
+]
+
+
+@pytest.mark.parametrize(("src", "path", "drop", "value"), MARKS)
+def test_no_edit_writes_against_an_empty_explicit_key(api, src, path, drop, value):
+    def edit(doc):
+        view = doc.documents[0]
+        for key in path:
+            view = view[key]
+        if drop is not None:
+            del view[drop]
+        elif path:
+            view["zz"] = value
+        else:
+            view.append(value)
+
+    def change(data):
+        data = at(data, path)
+        if drop is not None:
+            del data[drop]
+        elif path:
+            data["zz"] = value
+        else:
+            data.append(value)
+
+    doc = oneyaml.parse(src)
+    check(src, edit, change)
+    edit(doc)
+    assert not BARE_MARK.search(str(doc)), str(doc)
+
+
+@pytest.mark.parametrize("src", ["[? ]", "[a, ? ]"])
+def test_a_member_inserted_before_an_empty_explicit_key_of_a_pair(api, src):
+    doc = oneyaml.parse(src)
+    index = len(doc.to_python()) - 1
+    doc.documents[0][index].insert(0, "zz", 1)
+    assert oneyaml.loads(str(doc))[index] == {"zz": 1, None: None}
+    assert not BARE_MARK.search(str(doc)), str(doc)
+
+
+# The "?" of an entry may stand on the line before its key: it goes when the entry goes.
+@pytest.mark.parametrize("src", ["{?\n d: 3, ?\n}", "{?\n d: 3, e: 4}", "{? # c\n d: 3, ? e}"])
+def test_a_removed_flow_entry_takes_its_mark_from_the_line_before(api, src):
+    check(src, lambda doc: doc.__delitem__("d"), lambda data: data.__delitem__("d"))
+
+
+# A plain scalar may end in "?", which is then no mark of the entry on the next line.
+@pytest.mark.parametrize("first", ["a: what ?", "a: ?x ?"])
+def test_an_insert_after_a_plain_scalar_that_ends_in_a_question_mark(api, first):
+    src = first + "\nb: 1\n"
+    doc = oneyaml.parse(src)
+    doc.at("").insert(1, "zz", 1)
+    assert str(doc) == first + "\nzz: 1\nb: 1\n"
+
+
+@pytest.mark.parametrize("src", ["{a: 1,\nb: 2}\n", "{\n? a: 1,\nb: 2,\n?\n}\n"])
+def test_an_entry_is_inserted_before_one_that_starts_a_line_in_flow(api, src):
+    doc = oneyaml.parse(src)
+    want = doc.to_python() | {"zz": 1}
+    doc.at("").insert(1, "zz", 1)
+    assert oneyaml.loads(str(doc)) == want
+    assert list(oneyaml.loads(str(doc)))[1] == "zz"
+
+
+# In block style too the "?" may stand on the line before its key, and the entry begins there.
+MARK_ABOVE = [
+    "?\n  a\n:\nb: 1\n",
+    "?\n  a\nb: 1\n",
+    "b: 1\n?\n  a\n",
+    "o:\n  ?\n    a\n  : 3\n  b: 1\n",
+]
+
+
+@pytest.mark.parametrize("src", MARK_ABOVE)
+@pytest.mark.parametrize("op", ["remove", "add", "set"])
+def test_a_block_entry_begins_at_its_mark_on_the_line_before(api, src, op):
+    def edit(data):
+        data = data.get("o", data)
+        if op == "remove":
+            del data["a"]
+        else:
+            data["a" if op == "set" else "zz"] = 2
+
+    edited_or_refused(api, src, lambda doc: edit(doc.documents[0]), edit)

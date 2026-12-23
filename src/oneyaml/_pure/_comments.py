@@ -16,7 +16,7 @@ def entry_start(doc: Doc, loc: E.Loc) -> int:
     """Where the entry or item at ``loc`` starts: its key, its dash, or the node."""
     r = loc.row
     if loc.key >= 0:
-        return E.explicit_start(doc, loc.key)
+        return E.entry_start(doc, loc.key)
     start = doc.st[r] if doc.kind[r] == K_ALIAS else doc.ps[r]
     p = loc.parent
     if p >= 0 and doc.kind[p] == K_SEQ and doc.sty[p] == "b":

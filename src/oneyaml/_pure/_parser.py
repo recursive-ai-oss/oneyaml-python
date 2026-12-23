@@ -33,8 +33,10 @@ can re-read with the same regular expressions.
 from __future__ import annotations
 
 import re
+import sys
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from itertools import islice
 
 from .._errors import YAMLError, make_error
@@ -248,7 +250,7 @@ def _body_re(ci: int) -> re.Pattern[str]:
     pat = _BODY_CACHE.get(ci)
     if pat is None:
         # At indent 0 (a top-level scalar) a document marker ends the body.
-        guard = r"(?!(?:---|\.\.\.)(?:[ \t\r\n]|\Z))" if ci == 0 else ""
+        guard = r"(?!\ufeff|(?:---|\.\.\.)(?:[ \t\r\n]|\Z))" if ci == 0 else ""
         sp = f" {{{ci}}}" if ci else ""
         pat = re.compile(rf"(?:(?:{sp}{guard}[^\r\n]*| *)(?:\r\n|\r|\n))*(?:{sp}{guard}[^\r\n]+)?")
         if len(_BODY_CACHE) > 256:
@@ -294,11 +296,16 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
     longest = max((len(x) for x in re.split(r"\r\n|\r|\n", seg)), default=0) if seg else 0
     if indent:
         ci = pi + indent
-    elif lead.end() >= n:
-        ci = longest + 1
+    elif lead.end() >= n or s[lead.end()] == "\ufeff":
+        # No content line: the text ends, or a mark starts a line of the stream.
+        ci = max(pi + 1, longest + 1)
     elif first <= pi:
         if s[lead_end + first] == "\t":
-            raise _fail(s, lead_end + first, "a tab cannot indent a block scalar")
+            # A comment may follow a tab, so what is wrong is the first character after it.
+            # A line with nothing else is judged by what follows the scalar.
+            at = _INLINE(s, lead_end + first).end()
+            if at < n and s[at] not in "\r\n":
+                raise _fail(s, at, "a tab cannot indent a block scalar")
         # No content line: blank lines of any width are empty lines, not content.
         ci = max(pi + 1, longest + 1)
     else:
@@ -308,6 +315,8 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
     body = _body_re(ci).match(s, b)
     assert body is not None
     e = body.end()
+    if e < n and s[e] in " \t":
+        _check_tab_line(s, e)
     if e == b:
         return hdr_end, ""
     region = s[b:e]
@@ -316,6 +325,18 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
     value = _block_value(region, ci, style, chomp, True)
     e -= 2 if s.startswith("\r\n", e - 2) else 1
     return min(e, n0), value
+
+
+def _check_tab_line(s: str, p: int) -> None:
+    """Only spaces come before the first comment line after a block scalar (productions 64 and
+    169). A line of white space with a tab is a comment line of the stream (78), so from ``p``,
+    where the scalar ended, nothing but such lines and comments may be left in the document."""
+    m = _TAB_LINE(s, p)
+    if m is None:
+        return
+    q = _PREFIX_LINES(s, p).end()
+    if q < len(s) and not (s[q - 1] in "\r\n\ufeff" and _marker_at(s, q)):
+        raise _fail(s, m.end(1), "a tab cannot follow a block scalar before more content")
 
 
 def _line_end(s: str, k: int) -> int:
@@ -335,12 +356,34 @@ _BREAK = re.compile(r"\r\n|\r|\n")
 _PREFIX_LINES = re.compile(
     r"(?:\ufeff*[ \t]*(?:#[^\r\n]*)?(?:\r\n|\r|\n))*\ufeff*[ \t]*(?:#[^\r\n]*)?"
 ).match
+_TAB_LINE = re.compile(r"( *)\t[ \t]*(?=[\r\n]|$)").match
 _PREFIX_LINE = re.compile(r"\ufeff*[ \t]*(?:#[^\r\n]*)?$").match
 _END_LINE = re.compile(r"\.\.\.(?:[ \t]+#[^\r\n]*|[ \t]*)$").match
 _PROPS_SEQ = re.compile(
     r"[&!][^ \t\r\n]*(?:[ \t]+[&!][^ \t\r\n]*)*[ \t]*(?:#[^\r\n]*)?"
     r"(?:\r\n|\r|\n)[ \t]*-(?:[ \t\r\n]|$)"
 ).match
+
+
+def explicit_key_marks(s: str) -> dict[int, int]:
+    """For each ``?``: the index of the event read after it, and the offset just past it, which
+    is where an empty key is. Only an error report asks, so the text is read again."""
+    marks: dict[int, int] = {}
+    with suppress(YAMLError):  # the key in question was read before whatever fails
+        _parse(s, [(STREAM_START,)], sys.maxsize, False, marks)
+    return marks
+
+
+def empty_key_offset(s: str, events: list[tuple], i: int) -> int:
+    """Where the empty key that is event ``i`` is, for an error report: after its properties or
+    its ``?``, or at its ``:``."""
+    e = events[i]
+    off = e[2]
+    if e[4] is None and e[5] is None:
+        return explicit_key_marks(s).get(i, off)
+    while off and s[off - 1] in " \t":
+        off -= 1
+    return off
 
 
 def _merge(s: str, oa, ot, anchor, tag, pos: int):
@@ -361,36 +404,54 @@ def _marker_at(s: str, j: int) -> bool:
 
 
 def _quoted(s: str, j: int, n: int, fmin: int) -> tuple[int, str, bool]:
-    """Scan a quoted scalar at ``j``; returns its end, value and whether it spans lines."""
+    """Scan a quoted scalar at ``j``; returns its end, value and whether it spans lines.
+    An error it raises carries ``quote_at``, where the scalar it gave up on began."""
     q = s[j]
     m = (_SQ if q == "'" else _DQ)(s, j)
-    if m is None:
-        raise _fail(s, n, "unterminated quoted scalar")
-    e = m.end()
-    raw = s[j + 1 : e - 1]
-    multi = "\n" in raw or "\r" in raw
-    if multi:
-        # The closing quote is part of its line: ``---"`` is no marker, and a quote at the
-        # margin is a line with content.
-        body = s[j + 1 : e]
-        for mm in re.finditer(r"(?:\r\n|\r|\n)(---|\.\.\.)(?=[ \t\r\n])", body):
-            raise _fail(s, j + 1 + mm.start(1), "document marker inside a quoted scalar")
-        if fmin > 0:
-            bad = re.search(rf"(?:\r\n|\r|\n)(?! {{{fmin}}})(?=[ \t]*[^ \t\r\n])", body)
-            if bad:
-                p = bad.end()
-                while body[p] in " \t":
-                    p += 1
-                raise _fail(s, j + 1 + p, "a continuation line is not indented enough")
-    if q == "'":
-        if "'" in raw:
-            raw = raw.replace("''", "'")
-        if multi:
-            raw = _FOLD.sub(_fold_repl, raw)
-        return e, raw, multi
-    if multi or "\\" in raw:
-        return e, _unescape(s, raw, j + 1), multi
-    return e, raw, multi
+    try:
+        if m is None:
+            fault = _line_fault(s, j, n, fmin) or (n, "quoted scalar is not closed")
+        else:
+            e = m.end()
+            raw = s[j + 1 : e - 1]
+            multi = "\n" in raw or "\r" in raw
+            fault = _line_fault(s, j, e, fmin) if multi else None
+        if fault is None:
+            if q == "'":
+                if "'" in raw:
+                    raw = raw.replace("''", "'")
+                if multi:
+                    raw = _FOLD.sub(_fold_repl, raw)
+            elif multi or "\\" in raw:
+                raw = _unescape(s, raw, j + 1)
+            return e, raw, multi
+        at, message = fault
+        if q == '"':
+            _unescape(s, s[j + 1 : at], j + 1)  # a bad escape before the fault comes first
+        raise _fail(s, at, message)
+    except YAMLError as exc:
+        exc.quote_at = j  # type: ignore[attr-defined]
+        raise
+
+
+def _line_fault(s: str, j: int, end: int, fmin: int) -> tuple[int, str] | None:
+    """The first line of the quoted scalar at ``j``, read up to ``end``, that cannot continue
+    it: where and why. The closing quote is part of its line: ``---"`` is no marker, and a quote
+    at the margin is a line with content."""
+    body = s[j + 1 : end]
+    fault = None
+    marker = re.search(r"(?:\r\n|\r|\n)(---|\.\.\.)(?=[ \t\r\n]|\Z)", body)
+    if marker:
+        fault = j + 1 + marker.start(1), "document marker inside a quoted scalar"
+    if fmin > 0:
+        bad = re.search(rf"(?:\r\n|\r|\n)(?! {{{fmin}}})(?=[ \t]*[^ \t\r\n])", body)
+        if bad:
+            p = bad.end()
+            while body[p] in " \t":
+                p += 1
+            if fault is None or j + 1 + p < fault[0]:
+                fault = j + 1 + p, "a continuation line is not indented enough"
+    return fault
 
 
 # %25 stays escaped: decoding it would make "%2541" read as the same tag as "%41".
@@ -449,10 +510,10 @@ def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> 
         prefix = handles.get("!!", "tag:yaml.org,2002:") if handles else "tag:yaml.org,2002:"
         return e, prefix + _unpercent(suffix)
     name = f"!{handle}!"
-    if not handles or name not in handles:
-        raise _fail(s, e - len(suffix), f"the tag handle {name} is not declared")
     if not suffix:
         raise _fail(s, e, "a tag with a named handle needs a name")
+    if not handles or name not in handles:
+        raise _fail(s, j, f"the tag handle {name} is not declared")
     return e, handles[name] + _unpercent(suffix)
 
 
@@ -465,12 +526,22 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
     if bad is not None and _QUOTED_ONLY(bad.group()):
         return _parse_masked(s, max_depth)
     stop = bad.start() if bad else -1
+    at = stop
+    message = "character not allowed in a YAML stream"
     if "\ufeff" in s:
-        if ('"' in s or "'" in s) and _MID_LINE_BOMS.search(s):
-            events = _parse_quoted_boms(s, max_depth)
-            if events is not None:
-                return events
-        stop = _first_stray_bom(s, stop)
+        strays = _stray_boms(s, stop)
+        first = next(strays, None)
+        if first is not None:
+            if '"' in s or "'" in s:
+                events = _parse_quoted_boms(s, max_depth, [first, *strays])
+                if events is not None:
+                    return events
+            stop = at = first[0]
+            content = _BOM_THEN_CONTENT(s, stop) if stop == 0 or s[stop - 1] in "\r\n" else None
+            if content:
+                # The mark may stand on its own here; what follows it is what does not belong.
+                at = content.end()
+                message = "only a document marker may follow this line"
     text = s
     if stop >= 0:
         s = s[:stop]
@@ -479,13 +550,24 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
         _parse(s, ev, max_depth, stop >= 0)
     except YAMLError as exc:
         if stop >= 0 and getattr(exc, "offset", 0) >= stop:
-            exc = _fail(text, stop, "character not allowed in a YAML stream")
+            if at != stop and not _is_complete(s, max_depth):
+                at, message = stop, "character not allowed in a YAML stream"
+            exc = _fail(text, at, message)
         if ev[-1][0] == DOC_START and not ev[-1][3] and not getattr(exc, "keep_doc", False):
             # A document that has not started with a marker has no start before its first node.
             ev.pop()
         exc.raw_events = ev  # type: ignore[attr-defined]
         raise exc from None
     return ev
+
+
+def _is_complete(s: str, max_depth: int) -> bool:
+    """Whether ``s`` is a stream as it stands, nothing in it left open."""
+    try:
+        _parse(s, [(STREAM_START,)], max_depth, False)
+    except YAMLError:
+        return False
+    return True
 
 
 # Characters only a quoted scalar may hold: it takes every character from U+0020 up (section 5.1),
@@ -534,36 +616,63 @@ def _parse_masked(s: str, max_depth: int) -> list[tuple]:
     return [_unmask(e, back) for e in events]
 
 
-# Marks inside a line: not the start of a document, so only a quoted scalar may hold them.
-_MID_LINE_BOMS = re.compile("(?<=[^\r\n\ufeff])\ufeff+")
+# Marks, white space, then something that is not a comment.
+_BOM_THEN_CONTENT = re.compile("\ufeff+[ \t]+(?=[^ \t\r\n#])").match
 
 
-def _parse_quoted_boms(s: str, max_depth: int) -> list[tuple] | None:
-    """Parse a stream with byte order marks inside lines, which a quoted scalar may hold.
+def _parse_quoted_boms(s: str, max_depth: int, strays: list[tuple[int, int]]) -> list[tuple] | None:
+    """Parse a stream with byte order marks that begin no document, which a quoted scalar may
+    hold, inside a line or at the start of a continuation line.
 
-    They are swapped for a stand-in, as above. None when one of them is not in a quoted scalar:
-    the caller then reads the text as it is and reports the mark."""
+    They are swapped for a stand-in, as above. None when the first of them is not in a quoted
+    scalar: the caller then reads the text as it is and reports the mark."""
     code = 0xF0000
     while chr(code) in s:
         code += 1
-    masked = _MID_LINE_BOMS.sub(lambda m: chr(code) * len(m.group()), s)
+    stand = chr(code)
+
+    def mask(runs: list[tuple[int, int]]) -> str:
+        parts = []
+        last = 0
+        for a, b in runs:
+            parts += (s[last:a], stand * (b - a))
+            last = b
+        parts.append(s[last:])
+        return "".join(parts)
+
     try:
-        events = parse_events(masked, max_depth)
+        events = parse_events(mask(strays), max_depth)
         err = None
     except YAMLError as exc:
         err = exc
         events = exc.__dict__.pop("raw_events", [])
     spans = sorted((e[2], e[3]) for e in events if e[0] == SCALAR and e[6] in "'\"")
+    quote_at = getattr(err, "quote_at", None)
+    if quote_at is not None:
+        spans.append((quote_at, len(s)))  # the scalar that failed is quoted text too
     starts = [a for a, _ in spans]
     limit = getattr(err, "offset", len(s)) if err is not None else len(s)
-    for m in _MID_LINE_BOMS.finditer(s):
-        p = m.start()
-        if p >= limit:
+    inside = []
+    outside = False
+    for a, b in strays:
+        if a > limit:
             break
-        k = bisect_right(starts, p) - 1
-        if k < 0 or p >= spans[k][1]:
-            return None
+        k = bisect_right(starts, a) - 1
+        if k < 0 or a >= spans[k][1]:
+            outside = True
+        else:
+            inside.append((a, b))
     back = {code: "\ufeff"}
+    if outside:
+        if not inside:
+            return None
+        # Read again with only the quoted ones replaced: the others are judged as they are.
+        try:
+            events = parse_events(mask(inside), max_depth)
+            err = None
+        except YAMLError as exc:
+            err = exc
+            events = exc.__dict__.pop("raw_events", [])
     if err is not None:
         err.raw_events = [_unmask(e, back) for e in events]  # type: ignore[attr-defined]
         raise err
@@ -576,8 +685,8 @@ def _unmask(e: tuple, back: dict[int, str]) -> tuple:
     return e
 
 
-def _first_stray_bom(s: str, stop: int) -> int:
-    """The first byte order mark that is not at the start of a document, or ``stop``.
+def _stray_boms(s: str, stop: int) -> Iterator[tuple[int, int]]:
+    """The runs of byte order marks before ``stop`` that are not at the start of a document.
 
     Any number of marks may open a document prefix (a run of them is a run of prefixes), so a
     mark is judged by where its run starts and what follows the run."""
@@ -604,11 +713,10 @@ def _first_stray_bom(s: str, stop: int) -> int:
             in_prefix = _in_prefix(s, start, prefix_end, starts)
             ok = in_prefix or bool(_BOM_LINE(s, end))
         if not ok:
-            return pos
+            yield pos, end
         if in_prefix and _BOM_LINE(s, end) and not s.startswith(("---", "..."), end):
             prefix_end = _BOM_LINE(s, end).end()
         pos = s.find("\ufeff", end)
-    return stop
 
 
 def _in_prefix(s: str, start: int, known: int, starts: list[int]) -> bool:
@@ -646,7 +754,9 @@ def _too_deep_as_a_key(ev: list[tuple], start: int, depth: int, max_depth: int) 
     return False
 
 
-def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  # noqa: C901
+def _parse(  # noqa: C901
+    s: str, ev: list[tuple], max_depth: int, truncated: bool, marks: dict[int, int] | None = None
+) -> None:
     n = len(s)
     app = ev.append
     skip = _SKIP
@@ -660,7 +770,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
         return _fail(s, off, message, category)
 
     def eof() -> YAMLError:
-        return _fail(s, n, "unexpected end of the input")
+        return _fail(s, n, "flow collection is not closed")
 
     # -- flow collections ---------------------------------------------------------------
     def plain_line(k: int) -> int:
@@ -732,7 +842,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
         sts.append(0)
         items.append(None)
         if base_depth + 1 > max_depth:
-            raise fail(j, "nesting is too deep", "limit")
+            raise fail(j, "collections are nested too deeply", "limit")
         j += 1
         while True:
             m = skip(s, j)
@@ -825,7 +935,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                         if depth > max_depth or (
                             st == 1 and _too_deep_as_a_key(ev, idx + 1, depth, max_depth)
                         ):
-                            raise fail(j, "nesting is too deep", "limit")
+                            raise fail(j, "collections are nested too deeply", "limit")
                     else:
                         if st == 0 or st == 4:
                             app((SCALAR, j, j, j, None, None, ":", ""))
@@ -838,6 +948,10 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     j += 1
                     continue
             elif c == "?" and (j + 1 >= n or s[j + 1] in " \t\r\n,[]{}"):
+                # White space follows the indicator (productions 142 and 150), and a flow
+                # indicator cannot start a plain scalar with it (126).
+                if j + 1 < n and s[j + 1] in ",[]{}":
+                    raise fail(j + 1, "an explicit key indicator needs a space after it")
                 if k == 0 and st == 0:
                     app((MAP_START, j, j, None, None, True))
                     sts[-1] = 1
@@ -845,11 +959,13 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     sts.append(4)
                     items.append(None)
                     if base_depth + len(kinds) > max_depth:
-                        raise fail(j, "nesting is too deep", "limit")
+                        raise fail(j, "collections are nested too deeply", "limit")
                 elif k == 1 and st == 0:
                     sts[-1] = 4
                 else:
                     raise fail(j, "unexpected explicit key indicator")
+                if marks is not None:
+                    marks[len(ev)] = j + 1
                 j += 1
                 prev_json = False
                 continue
@@ -902,7 +1018,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     continue
             if c == "[" or c == "{":
                 if base_depth + len(kinds) + 1 > max_depth:
-                    raise fail(j, "nesting is too deep", "limit")
+                    raise fail(j, "collections are nested too deeply", "limit")
                 app((SEQ_START if c == "[" else MAP_START, pstart, j, anchor, tag, True))
                 if anchor is not None:
                     anchors.add(anchor)
@@ -913,7 +1029,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                 continue
             if c == "*":
                 if anchor is not None or tag is not None:
-                    raise fail(pstart, "an alias has no properties")
+                    raise fail(j, "an alias has no properties")
                 am = _ANCHOR(s, j + 1)
                 if am is None:
                     raise fail(j + 1, "an alias needs a name")
@@ -930,6 +1046,8 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                 app((SCALAR, pstart, a, j, anchor, tag, c, val))
                 prev_json = True
             else:
+                if c == "\ufeff":
+                    raise fail(j, "a byte order mark may appear only at the start of a document")
                 if c in _INDICATORS or (c in "-?:" and (j + 1 >= n or s[j + 1] in " \t\r\n,[]{}")):
                     raise fail(j, "this character cannot start a plain scalar")
                 a = j
@@ -959,6 +1077,11 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                 col = j - ls
             if j < n and s[j] == "\ufeff" and col == 0:
                 # A byte order mark begins a document prefix; what follows is at column 0.
+                # Directives are followed by their document, not by a new prefix (production
+                # 209).
+                if saw_directive:
+                    message = "a byte order mark may appear only at the start of a document prefix"
+                    raise fail(j, message)
                 i = ls = j + 1
                 continue
             if j >= n:
@@ -1201,7 +1324,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     if ctab or sep_tab:
                         raise fail(j, "a tab cannot indent a block collection")
                     if len(kinds) >= max_depth:
-                        raise fail(j, "nesting is too deep", "limit")
+                        raise fail(j, "collections are nested too deeply", "limit")
                     app((SEQ_START, pstart, j, anchor, tag, False))
                     if anchor is not None:
                         anchors.add(anchor)
@@ -1219,7 +1342,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     if ctab or sep_tab:
                         raise fail(j, "a tab cannot indent a block collection")
                     if len(kinds) >= max_depth:
-                        raise fail(j, "nesting is too deep", "limit")
+                        raise fail(j, "collections are nested too deeply", "limit")
                     if c == "?":
                         if two:
                             anchor, tag = _merge(s, oa, ot, anchor, tag, gstart)
@@ -1229,6 +1352,8 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                         kinds.append(1)
                         inds.append(col)
                         sts.append(1)
+                        if marks is not None:
+                            marks[len(ev)] = j + 1
                         i = j + 1
                         pi = col
                         inline_ok = True
@@ -1273,7 +1398,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                         if multi:
                             raise fail(k, "an implicit key must be on one line")
                         if not cnl and not inline_ok:
-                            raise fail(k + 1, "a block mapping cannot start here")
+                            raise fail(k, "a block mapping cannot start here")
                         if ctab or sep_tab:
                             raise fail(k, "a tab cannot indent a block collection")
                         if k - j > 1024:
@@ -1291,13 +1416,13 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                                 raise fail(j, "a mapping key is expected")
                         else:
                             if len(kinds) >= max_depth:
-                                raise fail(j, "nesting is too deep", "limit")
+                                raise fail(j, "collections are nested too deeply", "limit")
                             ev.insert(ev_idx, (MAP_START, pstart, kps, ma, mt, False))
                             kinds.append(1)
                             inds.append(kcol)
                             sts.append(0)
                             if _too_deep_as_a_key(ev, ev_idx + 1, len(kinds), max_depth):
-                                raise fail(j, "nesting is too deep", "limit")
+                                raise fail(j, "collections are nested too deeply", "limit")
                         mk = False
                         last_end = e
                         i = k + 1
@@ -1394,13 +1519,21 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     if not cnl and not inline_ok:
                         if style == "'" or style == '"':
                             app(kev)
-                        raise fail(k + 1, "a block mapping cannot start here")
+                        # A plain scalar after ": " fails past the colon; a quoted one at it; an
+                        # alias, or a key on the line of "---", where the mapping would begin.
+                        at = k + 1 if kinds else kps
+                        if style == "'" or style == '"':
+                            at = k
+                        elif not style:
+                            at = a
+                        raise fail(at, "a block mapping cannot start here")
                     if multi:
                         raise fail(k, "an implicit key must be on one line")
                     if k - a > 1024:
                         raise fail(k + 1, "an implicit key is longer than 1024 characters")
                     if ctab or sep_tab:
-                        raise fail(k + 1, "a tab cannot indent a block collection")
+                        at = k if style == "'" or style == '"' else kps
+                        raise fail(at, "a tab cannot indent a block collection")
                     if mk:
                         if two:
                             # Properties alone on an earlier line would belong to a new mapping,
@@ -1410,7 +1543,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                             raise fail(j, "unexpected indentation")
                     else:
                         if len(kinds) >= max_depth:
-                            raise fail(j, "nesting is too deep", "limit")
+                            raise fail(j, "collections are nested too deeply", "limit")
                         app((MAP_START, pstart, kps, ma, mt, False))
                         kinds.append(1)
                         inds.append(kcol)
@@ -1460,7 +1593,8 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                             if (
                                 ind < cmin
                                 or c3 == "#"
-                                or (ind == 0 and _marker_at(s, nk))
+                                # A tab keeps "---" off the margin: it is text there.
+                                or (ind == 0 and nk == m2.start(1) and _marker_at(s, nk))
                                 or c3 == "\ufeff"
                                 or (c3 == ":" and (nk + 1 >= n or s[nk + 1] in _WS))
                             ):
@@ -1517,7 +1651,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     app((SCALAR, last_end, last_end, last_end, None, None, ":", ""))
                 app((MAP_END if kk else SEQ_END, last_end))
             if not kinds or inds[-1] != col:
-                raise fail(j + 1 if (c == ":" and plain_open) else j, "unexpected indentation")
+                raise fail(j, "unexpected indentation")
             ws_next = j + 1 >= n or s[j + 1] in _WS
             if kinds[-1] == 0:
                 if c == "-" and ws_next:
@@ -1546,6 +1680,8 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                 if st == 1:
                     app((SCALAR, last_end, last_end, last_end, None, None, ":", ""))
                 sts[-1] = 1
+                if marks is not None:
+                    marks[len(ev)] = j + 1
                 i = j + 1
                 need = True
                 pi = col

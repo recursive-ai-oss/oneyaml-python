@@ -348,6 +348,15 @@ pub fn scalar_parts<'s>(
     }
 }
 
+/// Whether the value is one an overflow or an underflow could have left behind.
+fn at_range_edge(op: &Op<'_>) -> bool {
+    let op = match op {
+        Op::Prop(p, _) => &p.inner,
+        op => op,
+    };
+    matches!(op, Op::Float(f, _) if f.is_infinite() || *f == 0.0)
+}
+
 /// What the load options make of a scalar of the Core schema. `<<` and `parse_float` concern
 /// plain scalars without a tag. A float a double cannot hold (`1e400`) is marked (`Num` with
 /// base 1) wherever it is: as a mapping key it is refused, which the pure builder does.
@@ -480,7 +489,7 @@ pub fn translate<'s>(ev: &Sourced<'s, Event<'s>>, conv: Conv) -> Option<Op<'s>> 
         EventKind::Scalar { style, .. } => {
             if conv.mode == Mode::Core {
                 let op = scalar_op::<true>(ev, *style, conv);
-                if conv.options {
+                if conv.options || at_range_edge(&op) {
                     with_options(ev, *style, op, conv)
                 } else {
                     op

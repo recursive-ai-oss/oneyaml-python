@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
+
 import pytest
 
 import oneyaml
 from oneyaml.compat import pyyaml
 from oneyaml.compat.ruamel import YAML, ConstructorError
+from oneyaml.compat.ruamel import YAMLError as RuamelYAMLError
 
 DEEP = "[" * 250 + "]" * 250
 BLOCK = "? " + "- " * 250 + "a\n: v\n"
@@ -151,3 +154,71 @@ def test_a_marked_comment_line_may_end_the_stream(api, text, values):
 )
 def test_content_after_a_marked_line_needs_a_marker(api, text, line, column):
     assert refusal(api.loads_all, text) == ("syntax", line, column)
+
+
+# Block scalars and reserved directives hold printable characters only (section 5.1).
+UNPRINTABLE_PLACES = [
+    ("a: |\n  x{}y\n", 2, 4),
+    ("a: >\n  x\n  {}\n", 3, 3),
+    ("a: |+\n  x\n\n  {}\n", 4, 3),
+    ("%FOO{}\n---\na\n", 1, 5),
+    ("%F{}O x\n---\na\n", 1, 3),
+    ("%FOO a{}b\n---\na\n", 1, 7),
+    ("%FOO a # {}\n---\na\n", 1, 10),
+]
+
+
+@pytest.mark.parametrize("char", ["\x01", "\x7f", "\x9f", "\uffff"], ids=ascii)
+def test_an_unprintable_character_is_refused_where_it_stands(api, char):
+    for shape, line, column in UNPRINTABLE_PLACES:
+        text = shape.format(char)
+        for load in (lambda t: list(api.loads_all(t)), oneyaml.parse, api.events_text):
+            assert refusal(load, text.encode()) == ("syntax", line, column), shape
+
+
+# A `str` is already decoded: its characters are never looked at to guess an encoding, though
+# its UTF-8 bytes would read as UTF-16 or UTF-32.
+STR_LIKE_WIDE = [
+    ("a\x00", 1, 2),
+    ("a\x00\n", 1, 2),
+    ("a\x00b\x00", 1, 2),
+    ("\x00a\x00b", 1, 1),
+    ("a\x00\x00\x00", 1, 2),
+    ("\x00\x00\x00a", 1, 1),
+    ("%\x00\n---\na\n", 1, 2),
+    ("\ufeffa\x00", 1, 2),
+]
+
+
+@pytest.mark.parametrize(("text", "line", "column"), STR_LIKE_WIDE, ids=ascii)
+def test_a_str_is_never_read_as_another_encoding(api, text, line, column):
+    entries = [
+        api.loads,
+        lambda t: list(api.loads_all(t)),
+        lambda t: api.load(io.StringIO(t)),
+        lambda t: list(api.load_all(io.StringIO(t))),
+        oneyaml.parse,
+        api.events_text,
+        pyyaml.safe_load,
+        pyyaml.compose,
+        lambda t: YAML().load(t),
+        lambda t: YAML(typ="safe").load(io.StringIO(t)),
+    ]
+    for number, read in enumerate(entries):
+        try:
+            read(text)
+        except (oneyaml.YAMLError, pyyaml.YAMLError, RuamelYAMLError) as exc:
+            if isinstance(exc, oneyaml.YAMLError):
+                assert (exc.category, exc.line, exc.column) == ("syntax", line, column), number
+        else:
+            raise AssertionError(f"entry {number} read {text!r}")
+    doc = oneyaml.parse("a: 1\n")
+    with pytest.raises(oneyaml.PatchError):
+        doc.patch(text)
+    assert str(doc) == "a: 1\n"
+
+
+@pytest.mark.parametrize("text", ["\ufeffa: 1\n", "\ufeff# c\n", "\ufeff", ""], ids=ascii)
+def test_a_str_that_opens_with_a_mark_keeps_it_in_the_document(api, text):
+    doc = oneyaml.parse(text)
+    assert (str(doc), bytes(doc), doc.encoding) == (text, text.encode(), "utf-8")

@@ -30,6 +30,7 @@ class Node:
     def __init__(self, kind, value, anchor=None, tag=None):
         self.kind, self.value, self.anchor, self.tag = kind, value, anchor, tag
         self.keep = False  # written as a keep block scalar
+        self.bare = False  # a flow pair with no braces: "[? ]"
 
 
 def data(node):
@@ -124,9 +125,20 @@ class Writer:
         props = "".join(p + " " for p in (node.anchor and "&" + node.anchor, node.tag) if p)
         if node.kind == "alias":
             return "*" + node.value.anchor
+        if node.bare:
+            return "? "
         if node.kind == "map":
-            return props + "{" + ", ".join(f"{k}: {self.flow(v)}" for k, v in node.value) + "}"
+            # An explicit key with nothing after its "?": an edit must not write against it.
+            if self.rng.random() < 0.15 and all(k is not None for k, _ in node.value):
+                at = self.rng.choice([len(node.value), self.rng.randint(0, len(node.value))])
+                node.value.insert(at, [None, Node("scalar", None)])
+            entries = ("? " if k is None else f"{k}: {self.flow(v)}" for k, v in node.value)
+            return props + "{" + ", ".join(entries) + "}"
         if node.kind == "seq":
+            if self.rng.random() < 0.1:
+                pair = Node("map", [[None, Node("scalar", None)]])
+                pair.bare = True
+                node.value.append(pair)
             return props + "[" + ", ".join(self.flow(v) for v in node.value) + "]"
         return props + self.scalar(node.value)
 
@@ -422,11 +434,7 @@ def test_an_accepted_edit_changes_only_its_target_over_many_streams(api, start):
     run_seeds(start, 5_000)
 
 
-def test_an_anchor_that_is_used_survives_a_set_over_a_tagged_scalar(api, request):
-    # The generator gives no node both an anchor and a tag, so that this is the one place for it.
-    if api.name == "native":
-        reason = "the native engine drops the anchor with the tag it removes"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_an_anchor_that_is_used_survives_a_set_over_a_tagged_scalar(api):
     doc = oneyaml.parse("a: !l &x v\nb: *x\n")
     doc["a"] = 1
     assert oneyaml.loads(str(doc)) == {"a": 1, "b": 1}

@@ -1,0 +1,248 @@
+"""Documents that both backends must read the same way: what is accepted, and where and how the
+rest is refused. Section numbers and productions are those of YAML 1.2.2."""
+
+import pytest
+
+import oneyaml
+
+B = "\ufeff"
+
+
+def refused(api, text, category, line, column, read=None):
+    with pytest.raises(oneyaml.YAMLError) as raised:
+        (read or api.loads_all)(text)
+    error = raised.value
+    assert (error.category, error.line, error.column) == (category, line, column), error
+    return error
+
+
+# Productions 142 and 150 want white space after "?", and 126 does not let it start a plain
+# scalar before a flow indicator.
+@pytest.mark.parametrize(
+    ("text", "column"),
+    [("{? a: b, ?}", 11), ("{?}", 3), ("[?]", 3), ("{?, a}", 3), ("[?[a]]", 3)],
+)
+def test_a_question_mark_needs_white_space_in_flow(api, text, column):
+    refused(api, text, "syntax", 1, column)
+
+
+# A quoted scalar may hold the mark anywhere (productions 2 and 107): it is content.
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        (f'"a\n{B}b"\n', f"a {B}b"),
+        (f"'a\n{B}b'\n", f"a {B}b"),
+        (f'["a\n{B}b"]\n', [f"a {B}b"]),
+        (f'"a\\\n{B}b"\n', f"a{B}b"),
+        (f'"{B}a\n{B}b"\n', f"{B}a {B}b"),
+    ],
+)
+def test_a_mark_may_start_a_continuation_line_of_a_quoted_scalar(api, text, value):
+    assert api.loads(text) == value
+
+
+# A mark is no part of a plain or block scalar. A line it starts ends a root block scalar, and
+# content after it on that line does not belong to the document that is over.
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        (f"|\na\n{B}\nb\n", 4, 1),
+        (f"a: 1\n{B} b\n", 2, 3),
+        (f"a: 1\n{B}  b: 2\n", 2, 4),
+        (f"|\n a\n{B} b\n", 3, 3),
+        (f"[a,\n{B} b]\n", 2, 1),
+        (f'"{B}"\n{B} b\n', 2, 3),
+        (f'"a\n{B}b', 2, 3),
+        (f'k: "a\n {B}b\nc"\n', 3, 1),
+        (f"-{B} a\n", 1, 2),
+        (f"-{B}\n", 1, 2),
+    ],
+)
+def test_where_a_stray_mark_is_refused(api, text, line, column):
+    refused(api, text, "syntax", line, column)
+
+
+# The "*" is read as the start of an alias; the missing name is what is wrong (production 104).
+@pytest.mark.parametrize(("text", "column"), [("*", 2), ("a: *\n", 5)])
+def test_an_alias_without_a_name(api, text, column):
+    refused(api, text, "syntax", 1, column)
+
+
+@pytest.mark.parametrize(
+    ("text", "column"),
+    [
+        ("\ta: 1\n", 2),
+        ("- \ta: 1\n", 4),
+        ('-\t"a": 1\n', 6),
+        ("--- a: 1\n", 5),
+        ("--- &x a: 1\n", 5),
+        ('a: "b": c\n', 7),
+        ("a: [b]: c\n", 7),
+    ],
+)
+def test_where_a_block_mapping_cannot_start(api, text, column):
+    refused(api, text, "syntax", 1, column)
+
+
+# A tab may start a comment line, so it is what follows the tab that does not belong.
+def test_where_a_tab_cannot_indent_a_block_scalar(api):
+    refused(api, "a: >\n\tx\n", "syntax", 2, 2)
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        ("? \n? \n", 2, 2),
+        ("? \n? \nx: 1\n", 2, 2),
+        ("a: 1\n? \n? \n", 3, 2),
+        ("? \n: 1\n? \n: 2\n", 3, 2),
+        ("{? , ? }", 1, 7),
+        ("&a : 1\n&b : 2\n", 2, 3),
+        ("a: 1\n&x a: 2\n", 2, 4),
+        ("a: 1\n!!str a: 2\n", 2, 7),
+    ],
+)
+def test_where_a_repeated_key_is(api, text, line, column):
+    refused(api, text, "duplicate-key", line, column)
+    refused(api, text, "duplicate-key", line, column, read=oneyaml.parse)
+
+
+@pytest.mark.parametrize(("text", "column"), [("!x!y z", 1), ("a: !x!y z", 4)])
+def test_an_undeclared_tag_handle_is_at_the_tag(api, text, column):
+    refused(api, text, "syntax", 1, column)
+
+
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        ("1e400: a\n", 1, 1),
+        ("!!float 1e400: a\n", 1, 9),
+        ("? &x 1e400\n: 1\n", 1, 6),
+        ("{a: &x 1e400, *x : 1}", 1, 15),
+        ("- 1e-400: 1\n", 1, 3),
+    ],
+)
+def test_a_key_no_double_can_hold_is_a_limit(api, text, line, column):
+    refused(api, text, "limit", line, column)
+
+
+def test_a_number_no_double_can_hold_is_a_value_elsewhere(api):
+    assert api.loads("[1e400, -1e400, 1e-400]") == [float("inf"), float("-inf"), 0.0]
+
+
+@pytest.mark.parametrize("text", ["1e400: a\nb: 1\n"])
+def test_a_document_refuses_a_key_no_double_can_hold(api, text):
+    refused(api, text, "limit", 1, 1, read=oneyaml.parse)
+
+
+@pytest.mark.parametrize(
+    ("text", "depth", "message"),
+    [
+        ("[1", None, "flow collection is not closed"),
+        ("{a: 1", None, "flow collection is not closed"),
+        ("[[[1]]]", 2, "collections are nested too deeply"),
+        ("- - - 1", 2, "collections are nested too deeply"),
+    ],
+)
+def test_the_message_is_the_same(api, text, depth, message):
+    options = {} if depth is None else {"limits": oneyaml.Limits(depth=depth)}
+    with pytest.raises(oneyaml.YAMLError) as raised:
+        api.loads(text, **options)
+    assert raised.value.message == message
+
+
+# In the order of reading: what is wrong first is what is reported.
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        ('"\\:', 1, 3),
+        (': "\\x\n"', 1, 6),
+        ('"\n...', 2, 1),
+        (': "\n~', 2, 1),
+        ("a\n:", 2, 1),
+        ("k: a\n :", 2, 2),
+        ("a: |\n\t\nb: 1", 2, 1),
+        ("a: &a 1\nb: [!t *a]", 2, 8),
+        (f"[\n{B}\n]", 2, 1),
+        ("!x!", 1, 4),
+    ],
+)
+def test_where_malformed_text_is_refused(api, text, line, column):
+    refused(api, text, "syntax", line, column)
+
+
+def test_a_tab_before_a_marker_makes_it_text(api):
+    assert api.loads("1\n\t--- b\n") == "1 --- b"
+
+
+def test_a_mark_line_ends_an_empty_block_scalar(api):
+    assert api.loads(f">\n \n{B}") == ""
+
+
+@pytest.mark.parametrize("text", ["a\x00", "\x00a", "a\x00b", "\x00\x85"])
+def test_a_str_with_a_nul_is_not_read_as_another_encoding(api, text):
+    with pytest.raises(oneyaml.YAMLError) as raised:
+        oneyaml.parse(text)
+    assert raised.value.category == "syntax"
+
+
+def test_a_document_reports_a_repeated_key_before_a_later_fault(api):
+    refused(api, "a:\na: 1\nb", "duplicate-key", 2, 1, read=oneyaml.parse)
+
+
+# A character that is not printable (production 1) has no place in a block scalar either.
+@pytest.mark.parametrize("text", [">\n\x07\n"])
+def test_a_control_character_in_a_block_scalar(api, text):
+    refused(api, text, "syntax", 2, 1)
+
+
+# Only spaces may come before the first comment line after a block scalar (productions 64 and
+# 169), so a line with a tab there ends the document.
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        ("a: |\n  x\n\t\nb: 1\n", 3, 1),
+        ("- |\n x\n\t\n- 1\n", 3, 1),
+        ("a: >-\n  x\n \t\n\nb: 1\n", 3, 2),
+        ("k:\n  - |+\n    x\n  \t\n  - y\n", 4, 3),
+        ("a:\n  b: >\n    x\n\t\n# c\nd: 1\n", 4, 1),
+        ("a: |\r\n  x\r\n\t\r\nb: 1\r\n", 3, 1),
+        ("a: |2\n\t\nb: 1\n", 2, 1),
+    ],
+)
+def test_a_tab_line_after_a_block_scalar_ends_the_document(api, text, line, column):
+    refused(api, text, "syntax", line, column)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("a: |\n\t\n", {"a": ""}),
+        ("a: |\n\t", {"a": ""}),
+        ("- |\n\t\n# c\n", [""]),
+    ],
+)
+def test_a_tab_line_may_end_a_document_after_an_empty_block_scalar(api, text, value):
+    assert api.loads(text) == value
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a: |\n  x\n\t\n", "a: |+\n  x\n\t\n# c\n", "a: |\n  x\n\t\n...\n", "a: |\n  x\n\t\n---\n"],
+)
+def test_a_tab_line_may_follow_the_last_block_scalar(api, text):
+    assert api.loads_all(text)[0] == {"a": "x\n"}
+
+
+# Directives are followed by their document (productions 209 and 211): no mark comes between.
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        (f"%YAML 1.2\n{B}---\na\n", 2),
+        (f"%YAML 1.2\n{B}\n---\na\n", 2),
+        (f"%TAG !e! x:\n# c\n{B}# d\n---\na\n", 3),
+        (f"a\n...\n%YAML 1.2\n{B}---\nb\n", 4),
+    ],
+)
+def test_no_mark_between_a_directive_and_its_document(api, text, line):
+    refused(api, text, "syntax", line, 1)

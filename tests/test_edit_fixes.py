@@ -1,9 +1,12 @@
 """Edits and lookups found to differ between the backends or from the specification."""
 
+import io
+
 import pytest
 
 import oneyaml
 from oneyaml import LimitError, StaleViewError, YAMLError
+from oneyaml.compat import ruamel
 
 # ---- block scalars that end in a line of spaces ----
 # The line is content when it is wider than the content indent, so replacing the scalar takes it
@@ -327,3 +330,30 @@ def test_a_patch_quotes_before_an_indented_comment_as_single_operations_do(api):
         steps.patch([op])
     want = 'a: 1\nn: "  indented\\nrest\\n"\nz: 1\n    # note\n---\nb: 2\n'
     assert str(whole) == str(steps) == want
+
+
+# ---- the anchor of a replaced value whose tag comes first ----
+
+
+@pytest.mark.parametrize(
+    "old",
+    ["!l &x v", "!l &x [1]", "!l &x\n  k: 1", "!l &x |\n  t"],
+    ids=["plain", "flow", "map", "block"],
+)
+def test_an_anchor_behind_a_tag_stays_when_the_value_is_replaced(api, old):
+    text = f"a: {old}\nb: *x\n"
+    want = {"a": 1, "b": 1}
+    doc = oneyaml.parse(text)
+    doc["a"] = 1
+    assert oneyaml.loads(str(doc)) == want
+    doc = oneyaml.parse(text)
+    doc.patch([{"op": "replace", "path": "/a", "value": 1}])
+    assert oneyaml.loads(str(doc)) == want
+    doc = oneyaml.parse(text)
+    doc.merge_patch({"a": 1})
+    assert oneyaml.loads(str(doc)) == want
+    tree = ruamel.YAML().load(text)
+    tree["a"] = 1
+    out = io.StringIO()
+    ruamel.YAML().dump(tree, out)
+    assert oneyaml.loads(out.getvalue()) == want
