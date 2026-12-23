@@ -401,6 +401,15 @@ def moved_block(doc: Doc, r: int, value: str) -> str:
     return moved
 
 
+def _written(doc: Doc, first: int, r: int) -> int:
+    """The last row from ``first`` to ``r`` that has text: an empty value with nothing written
+    for it, as after a key that stands alone, takes none, so the node before it ends the text.
+    ``first`` when there is none after it."""
+    while r > first and doc.kind[r] == K_SCALAR and doc.ps[r] == doc.en[r]:
+        r -= 1
+    return r
+
+
 def scalar_extent(doc: Doc, r: int) -> int:
     """The end of a scalar row, a keep block scalar's trailing blank lines included."""
     text = doc.text
@@ -430,7 +439,7 @@ def node_extent(doc: Doc, r: int, above: int | None = None, replaced: bool = Fal
     ``above`` (the column of the entry that holds it; its own column when None). Behind a block
     scalar that does not keep its blank lines, those comments are taken only when the node is
     ``replaced``: left in place, one could be read as content of what takes its place."""
-    last = r + doc.sz[r] - 1
+    last = _written(doc, r, r + doc.sz[r] - 1)
     ends_in_block = doc.kind[last] == K_SCALAR and doc.sty[last] in "|>"
     if ends_in_block:
         e = max(doc.en[r], scalar_extent(doc, last))
@@ -613,7 +622,7 @@ def open_end(doc: Doc) -> bool:
     the text ends there."""
     if not doc.kind or doc.text.endswith(("\n", "\r")):
         return False
-    return _unbroken(doc, len(doc.kind) - 1)
+    return _unbroken(doc, _written(doc, 0, len(doc.kind) - 1))
 
 
 def keep_end(doc: Doc, was_open: bool, last: bool) -> None:
@@ -627,21 +636,22 @@ def keep_end(doc: Doc, was_open: bool, last: bool) -> None:
             if _unbroken(doc, r) and doc.en[r] < len(doc.text):
                 _strip_header(doc, r)
     text = doc.text
-    r = len(doc.kind) - 1
+    if not last or text.endswith(("\n", "\r")):
+        return
+    r = _written(doc, 0, len(doc.kind) - 1)
     if (
-        last
-        and r >= 0
+        r >= 0
         and doc.kind[r] == K_SCALAR
         and doc.sty[r] in "|>"
         and doc.en[r] == len(text)
-        and not text.endswith(("\n", "\r"))
         and doc.val[r].endswith("\n")
         and scalar_header(doc, r)[0] != "-"
         # A last line of spaces already reads as an ended one.
         and text[max(text.rfind("\n"), text.rfind("\r")) + 1 :].strip(" ")
     ):
         end = len(text)
-        splice(doc, end, end, doc_break(doc, end), r + 1, r + 1, None, [])
+        rows = len(doc.kind)  # empty values after the scalar stay where it ends
+        splice(doc, end, end, doc_break(doc, end), rows, rows, None, [])
 
 
 def _strip_header(doc: Doc, r: int) -> None:
@@ -1435,11 +1445,12 @@ def entry_end(doc: Doc, key: int, val: int, key_col: int, after_scalar: bool = F
     the rest of that line, its break, and comment lines that are indented deeper than the key."""
     text = doc.text
     e = max(node_extent(doc, val), doc.en[key])
+    tail = _written(doc, key, val + doc.sz[val] - 1)
+    if tail < val and doc.kind[tail] == K_SCALAR and doc.sty[tail] in "|>":
+        e = max(e, scalar_extent(doc, tail))  # the key ends the entry
     b = e if e > 0 and e > doc.en[val] and text[e - 1] in "\r\n" else next_line(text, e)
-    if after_scalar:
-        tail = val + doc.sz[val] - 1
-        if doc.kind[tail] == K_SCALAR and doc.sty[tail] in "|>" and e == doc.en[tail]:
-            b = _spaces_of_block_scalar(doc, tail, b)
+    if after_scalar and doc.kind[tail] == K_SCALAR and doc.sty[tail] in "|>" and e == doc.en[tail]:
+        b = _spaces_of_block_scalar(doc, tail, b)
     # deeper comment lines
     while b < len(text):
         m = re.compile(r"([ \t]*)#[^\r\n]*").match(text, b)
@@ -1771,7 +1782,7 @@ def remove_node(doc: Doc, loc: Loc) -> None:
 def _keep_blanks_out(doc: Doc, lo: int, pos: int, anc: list[int]) -> None:
     """After a removal at ``pos`` (before row ``lo``): when a block scalar now comes right
     before it, the blank lines that follow must not join its value."""
-    r = lo - 1
+    r = _written(doc, 0, lo - 1)
     if r < 0 or doc.kind[r] != K_SCALAR or doc.sty[r] not in "|>":
         return
     text = doc.text

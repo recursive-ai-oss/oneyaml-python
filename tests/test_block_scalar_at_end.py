@@ -169,3 +169,90 @@ def test_a_patch_ends_the_text_as_its_edits_one_by_one_do(api, together, one_by_
     for edit in one_by_one:
         edit(edited)
     assert str(patched) == str(edited)
+
+
+# The end of the text cuts off a key: the empty value that follows it is written as nothing.
+# name, source, edit, the text it gives
+KEYS = [
+    ("add", "a: 1\n? |\n  x", _set("z", 1), "a: 1\n? |-\n  x\nz: 1"),
+    ("folded", "? >\n  x", _set("z", 1), "? >-\n  x\nz: 1"),
+    ("properties", "? &k !t |+\n  x", _set("z", 1), "? &k !t |-\n  x\nz: 1"),
+    ("insert at end", "? |\n  x", lambda d: d.insert(1, "z", 1), "? |-\n  x\nz: 1"),
+    ("insert before", "? |\n  x", lambda d: d.insert(0, "z", 1), "z: 1\n? |\n  x"),
+    ("in a mapping", "k:\n  ? |\n    x", _set("z", 1), "k:\n  ? |-\n    x\nz: 1"),
+    (
+        "append",
+        "- a: 1\n- ? |\n    x",
+        _patch({"op": "add", "path": "/-", "value": 1}),
+        "- a: 1\n- ? |-\n    x\n- 1",
+    ),
+    ("nested", "- ? - |\n      x", lambda d: d.at("").append(1), "- ? - |-\n      x\n- 1"),
+    (
+        "copy",
+        "- ? |\n    x",
+        _patch({"op": "copy", "from": "/0", "path": "/-"}),
+        "- ? |-\n    x\n- x: null",
+    ),
+    (
+        "copy the value",
+        "? |\n  x",
+        _patch({"op": "copy", "from": "/x", "path": "/z"}),
+        "? |-\n  x\nz: null",
+    ),
+    ("move", "? |\n  x", _patch({"op": "move", "from": "/x", "path": "/z"}), "z: null"),
+    (
+        "move the item",
+        "- a: 1\n- ? |\n    x",
+        _patch({"op": "move", "from": "/1", "path": "/0"}),
+        "- x: null\n- a: 1",
+    ),
+    ("set the empty value", "? |\n  x", _set("x", 1), "? |-\n  x\n: 1"),
+    (
+        "in the middle of a patch",
+        "? |\n  x",
+        _patch(
+            {"op": "add", "path": "/z", "value": "p\n"},
+            {"op": "replace", "path": "/z", "value": 2},
+        ),
+        "? |-\n  x\nz: 2\n",
+    ),
+    ("comment above", "? |\n  x", lambda d: d.set_comment("x", above="c"), "# c\n? |\n  x"),
+    ("remove what follows", "? |\n  x\nb: 1", lambda d: d.__delitem__("b"), "? |\n  x\n"),
+    ("remove what is before", "b: 1\n? |\n  x", lambda d: d.__delitem__("b"), "? |\n  x"),
+]
+
+
+@pytest.mark.parametrize(("src", "edit", "text"), [k[1:] for k in KEYS], ids=[k[0] for k in KEYS])
+def test_an_edit_keeps_a_key_that_the_end_cuts_off(api, src, edit, text):
+    doc = oneyaml.parse(src)
+    edit(doc)
+    assert str(doc) == text
+    assert api.loads(text) == doc.to_python()
+
+
+# The blank lines behind a key are its own, or nobody's, as behind any scalar.
+@pytest.mark.parametrize(
+    ("src", "edit", "text"),
+    [
+        ("? |+\n  x\n\n", _set("z", 1), "? |+\n  x\n\nz: 1\n"),
+        ("? |+\n  x\nb: 1\n\n", lambda d: d.__delitem__("b"), "? |+\n  x\n"),
+    ],
+    ids=["add", "remove"],
+)
+def test_an_edit_keeps_the_blank_lines_of_a_kept_key(api, src, edit, text):
+    doc = oneyaml.parse(src)
+    edit(doc)
+    assert str(doc) == text
+    assert api.loads(text) == doc.to_python()
+
+
+@pytest.mark.parametrize(
+    "src",
+    ["k:\n  j: |\n    x\n  # c\n", "? |\n  x\nk:\n  j: |\n    x\n  # c\n"],
+    ids=["value", "below a key"],
+)
+def test_a_value_added_after_a_last_comment_keeps_its_break(api, src):
+    doc = oneyaml.parse(src)
+    doc["z"] = "one\ntwo\n"
+    assert str(doc) == src + "z: |\n  one\n  two\n"
+    assert api.loads(str(doc)) == doc.to_python()

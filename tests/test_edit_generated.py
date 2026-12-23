@@ -396,17 +396,27 @@ def meaning(text):
 def unterminated(rng, text, roots):
     """The stream without its final line break. Where the last document is a block mapping or
     sequence, it mostly gets one more entry first, a block scalar, so that one ends the text. A
-    block scalar the text ends in has no break at the end of its value."""
+    block scalar the text ends in has no break at the end of its value. The entry may be that
+    scalar as a key, whose empty value follows it; and a comment may be the last line instead,
+    which leaves every value its breaks."""
     root = roots[-1]
+    if rng.random() < 0.15:
+        return text + "# last", roots
     last = text.rsplit("---\n", 1)[-1].rstrip("\n").split("\n")
     top = [line for line in last if line and line[0] not in " #"]
     block_style = root.kind in ("map", "seq") and top and top[-1][0] not in "[{&!"
     if block_style and rng.random() < 0.7:
         header = rng.choice(["|", "|+", ">"])
         entry = Node("scalar", "x y" if header == ">" else "x\ny")
+        key = rng.random() < 0.3
+        if key:  # the scalar is a key, and its value is written as nothing
+            name, entry = entry.value, Node("scalar", None)
         if root.kind == "seq":
-            text += f"- {header}\n  x\n  y"
-            root.value.append(entry)
+            text += f"- ? {header}\n    x\n    y" if key else f"- {header}\n  x\n  y"
+            root.value.append(Node("map", [[name, entry]]) if key else entry)
+        elif key:
+            text += f"? {header}\n  x\n  y"
+            root.value.append([name, entry])
         else:
             text += f"z: {header}\n  x\n  y"
             root.value.append(["z", entry])

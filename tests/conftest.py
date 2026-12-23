@@ -236,6 +236,25 @@ NATIVE_DOCUMENT_DEVIATIONS = {
         "test_a_last_line_of_spaces_or_a_final_break_reads_as_before",
         "native-kept spaces",
     ): "the native engine refuses to add a key after a kept line of spaces",
+    # The same, where a key is the block scalar.
+    **{
+        ("test_an_edit_keeps_a_key_that_the_end_cuts_off", f"native-{name}"): _UNENDED_BLOCK
+        for name in (
+            *("add", "folded", "properties", "insert at end", "in a mapping", "append", "nested"),
+            *("copy", "copy the value", "move", "move the item", "set the empty value"),
+            "in the middle of a patch",
+        )
+    },
+    **{
+        ("test_a_value_added_after_a_last_comment_keeps_its_break", f"native-{name}"): (
+            "the native engine writes a literal block at the end with no final line break"
+        )
+        for name in ("value", "below a key")
+    },
+    (
+        "test_an_edit_keeps_the_blank_lines_of_a_kept_key",
+        "native-add",
+    ): "the native engine refuses to add a key after a kept key and its blank lines",
 }
 
 _DEVIATION_MODULES = (
