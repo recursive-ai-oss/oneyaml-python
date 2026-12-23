@@ -393,10 +393,42 @@ def meaning(text):
     return [read(v) for v in oneyaml.loads_all(text)]
 
 
-def check(seed):
+def unterminated(rng, text, roots):
+    """The stream without its final line break. Where the last document is a block mapping or
+    sequence, it mostly gets one more entry first, a block scalar, so that one ends the text. A
+    block scalar the text ends in has no break at the end of its value."""
+    root = roots[-1]
+    last = text.rsplit("---\n", 1)[-1].rstrip("\n").split("\n")
+    top = [line for line in last if line and line[0] not in " #"]
+    block_style = root.kind in ("map", "seq") and top and top[-1][0] not in "[{&!"
+    if block_style and rng.random() < 0.7:
+        header = rng.choice(["|", "|+", ">"])
+        entry = Node("scalar", "x y" if header == ">" else "x\ny")
+        if root.kind == "seq":
+            text += f"- {header}\n  x\n  y"
+            root.value.append(entry)
+        else:
+            text += f"z: {header}\n  x\n  y"
+            root.value.append(["z", entry])
+        return text, roots
+    text = text.rstrip("\n")
+    node = root
+    while node.kind in ("map", "seq") and node.value:
+        node = node.value[-1] if node.kind == "seq" else node.value[-1][1]
+    lines = text.split("\n")
+    # A block scalar ends the text: its last line is content, not the entry or a comment.
+    in_block = node.kind == "scalar" and lines[-1].strip() in ("x", "y", "x y")
+    if in_block and isinstance(node.value, str):
+        node.value = node.value.rstrip("\n")
+    return text, roots
+
+
+def check(seed, ended=True):
     """One stream and one edit of it; whether the edit was made."""
     rng = random.Random(seed)
     text, roots = stream(rng)
+    if not ended:
+        text, roots = unterminated(rng, text, roots)
     assert meaning(text) == [data(r) for r in roots], f"seed {seed}: the generator: {text!r}"
     doc = oneyaml.parse(text)
     chosen = edit(rng, doc, roots)
@@ -418,14 +450,19 @@ def check(seed):
     return True
 
 
-def run_seeds(start, count):
-    made = sum(check(seed) for seed in range(start, start + count))
+def run_seeds(start, count, ended=True):
+    made = sum(check(seed, ended) for seed in range(start, start + count))
     assert made > count // 2, f"only {made} of {count} edits were made"
 
 
 @pytest.mark.parametrize("start", [0, 500])
 def test_an_accepted_edit_changes_only_its_target(api, start):
     run_seeds(start, 500)
+
+
+@pytest.mark.parametrize("start", [0, 500])
+def test_an_edit_of_a_stream_without_a_final_break_changes_only_its_target(api, start):
+    run_seeds(start, 500, ended=False)
 
 
 @pytest.mark.slow

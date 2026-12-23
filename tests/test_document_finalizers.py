@@ -8,6 +8,8 @@ import threading
 import pytest
 
 import oneyaml
+from oneyaml import _pure
+from oneyaml._pure import _comments
 
 TEXT = "a: !t x\nk: [!v {p: 1}]\n? {q: 1}\n: 2\nlist: [1, 2]\n"
 
@@ -96,6 +98,25 @@ def test_an_edit_from_inside_a_read(api, name):
     assert str(doc) == TEXT + "added: 1\n"
     # A read answers from the document as it was at one moment: before the edit or after it.
     assert got in (want, READS[name](doc))
+
+
+@pytest.mark.parametrize("call", ["info", "locate"])
+def test_a_read_that_another_threads_edit_runs_into_is_made_again(monkeypatch, call):
+    """The edit lands between the read taking the text and taking a position in it."""
+    handle = _pure.parse("n: 0\n", oneyaml.Limits())
+    entry_start = _comments.entry_start
+    edits = []
+
+    def edit_first(doc, loc):
+        if not edits:
+            edits.append(threading.Thread(target=handle.set, args=(0, ["n"], 10**9)))
+            edits[0].start()
+            edits[0].join()
+        return entry_start(doc, loc)
+
+    monkeypatch.setattr(_comments, "entry_start", edit_first)
+    got = getattr(handle, call)(0, ["n"])
+    assert edits and got == getattr(handle, call)(0, ["n"])
 
 
 def test_threads_reading_the_handle_while_another_edits(impl):

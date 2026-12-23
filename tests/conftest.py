@@ -130,6 +130,8 @@ NATIVE_ENGINE_DEVIATIONS = {
 }
 
 
+_UNENDED_BLOCK = "the native engine gives a block scalar that the input ends a final line break"
+
 # Document tests on which the native engine differs (the pure backend passes them), keyed by
 # test name and parameter id.
 NATIVE_DOCUMENT_DEVIATIONS = {
@@ -204,6 +206,36 @@ NATIVE_DOCUMENT_DEVIATIONS = {
         )
         for name in ("sequence", "mapping", "empty sequence", "empty mapping")
     },
+    # A block scalar whose last line the input ends has no final line break (production 165).
+    **{
+        ("test_a_block_scalar_the_input_ends_has_no_final_break", f"native-{name}"): _UNENDED_BLOCK
+        for name in (
+            *("clip", "keep", "folded", "indicator", "root", "bare root", "tab", "lone CR"),
+            *("CR LF", "blank inside", "after a mark"),
+        )
+    },
+    **{
+        ("test_an_edit_keeps_the_value_of_a_scalar_at_the_end", f"native-{name}"): _UNENDED_BLOCK
+        for name in (
+            *("add", "add keep", "add folded", "add header", "add outside", "append"),
+            *("append literal", "merge", "copy", "move", "move keep", "literal at the end"),
+            *("comment above", "remove what is before", "edit what is before", "insert before"),
+        )
+    },
+    ("test_only_the_last_document_ends_with_the_input", "native"): _UNENDED_BLOCK,
+    ("test_the_compat_modules_read_it_without_a_break", "native"): _UNENDED_BLOCK,
+    ("test_a_ruamel_add_keeps_the_value_of_a_scalar_at_the_end", "native"): _UNENDED_BLOCK,
+    **{
+        (
+            "test_an_edit_of_a_stream_without_a_final_break_changes_only_its_target",
+            f"native-{start}",
+        ): _UNENDED_BLOCK
+        for start in (0, 500)
+    },
+    (
+        "test_a_last_line_of_spaces_or_a_final_break_reads_as_before",
+        "native-kept spaces",
+    ): "the native engine refuses to add a key after a kept line of spaces",
 }
 
 _DEVIATION_MODULES = (

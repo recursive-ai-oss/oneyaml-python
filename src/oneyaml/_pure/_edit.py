@@ -375,8 +375,10 @@ def moved_block(doc: Doc, r: int, value: str) -> str:
     old = block_content_indent(doc, r)
     chomp = scalar_header(doc, r)[0]
     breaks = len(value) - len(value.rstrip("\n"))
-    # Without its final line break, a scalar at the end of the text reads differently.
-    if old is None or (chomp == "" and breaks != 1) or (chomp == "+" and breaks == 0):
+    # A clipped or kept scalar with no final line break ends the text. Where it goes a break
+    # follows it, so there it is stripped.
+    ended = breaks == 0 and chomp != "-"
+    if old is None or (chomp == "" and breaks > 1):
         return value
     lines = []
     j = next_line(text, st)
@@ -393,7 +395,8 @@ def moved_block(doc: Doc, r: int, value: str) -> str:
         lines.pop()
     moved = W.MovedBlock(value)
     moved.style = text[st]
-    moved.indicator = text[st + 1 : line_end(text, st)].rstrip(" \t")
+    indicator = text[st + 1 : line_end(text, st)].rstrip(" \t")
+    moved.indicator = _strip_chomping(indicator, chomp) if ended else indicator
     moved.lines = lines
     return moved
 
@@ -577,6 +580,8 @@ def snippet_rows(snippet: str, pad: int, base: int, trail: int = 1, nl: str = "\
     # A final line break is added for parsing: the text after the snippet supplies it in the
     # document, and a keep scalar at the end holds its blank lines only because of it.
     text = " " * pad + snippet + nl * trail
+    if not text.endswith(("\n", "\r")):
+        text += nl  # a block scalar at the end is read with the break it is meant to have
     # The splice that puts these rows in holds them to the document's own depth limit.
     events = parse_events(text, sys.maxsize)
     docs, _ = T.build(text, events)
@@ -588,6 +593,64 @@ def snippet_rows(snippet: str, pad: int, base: int, trail: int = 1, nl: str = "\
         d.en[:] = [x + shift for x in d.en]
     d.text = ""  # only the rows are wanted: the text is the caller's
     return d
+
+
+def _strip_chomping(indicator: str, chomp: str) -> str:
+    """What follows ``|`` or ``>`` in a header, with the chomping indicator made ``-``."""
+    return indicator.replace(chomp, "-", 1) if chomp else "-" + indicator
+
+
+def _unbroken(doc: Doc, r: int) -> bool:
+    """Whether row ``r`` is a clipped or kept block scalar whose value ends without a break."""
+    if doc.kind[r] != K_SCALAR or doc.sty[r] not in "|>":
+        return False
+    value = doc.val[r]
+    return bool(value) and not value.endswith("\n") and scalar_header(doc, r)[0] != "-"
+
+
+def open_end(doc: Doc) -> bool:
+    """Whether the document ends in a block scalar that has no final line break only because
+    the text ends there."""
+    if not doc.kind or doc.text.endswith(("\n", "\r")):
+        return False
+    return _unbroken(doc, len(doc.kind) - 1)
+
+
+def keep_end(doc: Doc, was_open: bool, last: bool) -> None:
+    """After an edit, keep a block scalar at the end of the input reading as its row says.
+
+    ``was_open`` is ``open_end`` from before the edit; ``last`` says that no document follows.
+    A scalar that now has a line break after it is given ``-``, and one that ends the text
+    but should end in a break is given the break."""
+    if was_open:
+        for r in range(len(doc.kind)):
+            if _unbroken(doc, r) and doc.en[r] < len(doc.text):
+                _strip_header(doc, r)
+    text = doc.text
+    r = len(doc.kind) - 1
+    if (
+        last
+        and r >= 0
+        and doc.kind[r] == K_SCALAR
+        and doc.sty[r] in "|>"
+        and doc.en[r] == len(text)
+        and not text.endswith(("\n", "\r"))
+        and doc.val[r].endswith("\n")
+        and scalar_header(doc, r)[0] != "-"
+        # A last line of spaces already reads as an ended one.
+        and text[max(text.rfind("\n"), text.rfind("\r")) + 1 :].strip(" ")
+    ):
+        end = len(text)
+        splice(doc, end, end, doc_break(doc, end), r + 1, r + 1, None, [])
+
+
+def _strip_header(doc: Doc, r: int) -> None:
+    st = doc.st[r]
+    end = line_end(doc.text, st)
+    new = _strip_chomping(doc.text[st + 1 : end], scalar_header(doc, r)[0])
+    holders = [i for i in range(r) if i + doc.sz[i] > r]
+    # The row is listed with the collections that hold it, so that its own end moves too.
+    splice(doc, st + 1, end, new, r + 1, r + 1, None, [*holders, r])
 
 
 def _largest(doc: Doc) -> int | None:

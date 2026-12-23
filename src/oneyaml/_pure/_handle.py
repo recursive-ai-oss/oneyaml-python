@@ -16,6 +16,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from functools import wraps
 from threading import get_ident
+from time import sleep
 from typing import Any
 
 from .._errors import PatchError, YAMLError, make_error
@@ -70,24 +71,44 @@ _TRIES = 8
 
 
 def _settled(call: Callable[..., Any]) -> Callable[..., Any]:
-    """Make a read again when code that ran during it on the same thread (a finalizer, a signal
-    handler) edited the document: the rows it was walking may be another node's by now. Whether
-    the path still names the same item is for the caller, who watches the version. Other
-    threads are kept out by the lock a ``Document`` holds."""
+    """Answer a read from one version of the text and its positions, though they are changed in
+    place: a read that an edit ran into is made again.
+
+    Code that runs during a read on the same thread (a finalizer, a signal handler) may edit;
+    whether the path still names the same item is then for the caller, who watches the version.
+    Other threads are kept out by the lock a ``Document`` holds; on a bare handle the read waits
+    for their edits."""
 
     @wraps(call)
     def read(self: Any, *args: Any) -> Any:
-        for _ in range(_TRIES):
+        me = get_ident()
+        tries = 0
+        while True:
+            begun = self._begun
+            if self._busy and self._busy != me:
+                sleep(0)
+                continue
             seen = self._edits
+            error = None
             try:
                 result = call(self, *args)
-            except Exception:
-                if seen == self._edits or self._editor != get_ident():
-                    raise
+            except Exception as exc:
+                error = exc
+            # Another thread's edit, finished or not, leaves nothing to trust.
+            if self._begun != begun and self._writer != me:
                 continue
-            if seen == self._edits or self._editor != get_ident():
-                return result
-        raise make_error(f"the document was edited during each of {_TRIES} tries to read", "other")
+            if seen == self._edits or self._editor != me:
+                break
+            tries += 1
+            if tries == _TRIES:
+                message = f"the document was edited during each of {_TRIES} tries to read"
+                raise make_error(message, "other")
+        if error is None:
+            return result
+        try:
+            raise error
+        finally:
+            error = None  # it holds this frame through its traceback
 
     return read
 
@@ -105,7 +126,7 @@ def _fail(exc: E.Refusal) -> Exception:
 class Handle:
     """A lossless stream. Documents are addressed by index, nodes by a list of tokens."""
 
-    __slots__ = ("_busy", "_editor", "_edits", "_lines", "_p", "stamp")
+    __slots__ = ("_begun", "_busy", "_editor", "_edits", "_lines", "_p", "_writer", "stamp")
 
     def __init__(self, parsed: Parsed) -> None:
         self._p = parsed
@@ -114,6 +135,8 @@ class Handle:
         # meanwhile on this thread (a finalizer, a key's ``__eq__``) is refused: it would see
         # half an edit, and what it wrote would be lost if the edit were rolled back.
         self._busy = 0
+        self._begun = 0  # how many edits have started, and on which thread the last one did
+        self._writer = 0
         self._edits = 0  # how often the text changed, and on which thread it last did
         self._editor = 0
         # The stream's text and where its lines start, kept while the documents' text is.
@@ -133,6 +156,11 @@ class Handle:
         """Whether the version has moved past ``since``, the one a caller saw. A call that
         edits then does nothing and returns None."""
         return since is not None and since != self.stamp[0]
+
+    def _begin(self) -> None:
+        """Note that the rows and text are about to change."""
+        self._busy = self._writer = get_ident()
+        self._begun += 1
 
     def _changed(self, doc: Doc, before: str) -> None:
         """Note an edit that left other text than it found: rows found before it are gone."""
@@ -277,9 +305,10 @@ class Handle:
         """Run ``work`` on the document's rows; a failure leaves them as they were."""
         snap = P.Snapshot(doc)
         doc.bounds = B.Bounds.of(self._p)
+        was_open = E.open_end(doc)
         try:
             done = work()
-            self._seal(doc)
+            self._seal(doc, was_open)
             return done
         except E.ThroughAlias:
             snap.restore()
@@ -362,7 +391,7 @@ class Handle:
         self._free()
         if self._moved(since) or (seen is not None and seen != self._edits):
             return _MOVED
-        self._busy = get_ident()
+        self._begin()
         before = doc.text
         try:
             value = None if prepared is None else prepared.value
@@ -388,13 +417,16 @@ class Handle:
         # The document is as it was: what building the error runs may edit it.
         raise _fail(refusal)
 
-    def _seal(self, doc: Doc) -> None:
+    def _seal(self, doc: Doc, was_open: bool) -> None:
         """Keep what follows the document out of it, after an edit.
 
-        An indented comment before the next ``---`` belongs to the next document's text, so
-        nothing that looks at this document's alone sees it: a block scalar the edit left at
-        the end would read it as content. That scalar is written double-quoted instead."""
+        A block scalar at the end of the input is first made to read as it should (see
+        ``keep_end``). An indented comment before the next ``---`` belongs to the next
+        document's text, so nothing that looks at this document's alone sees it: a block scalar
+        the edit left at the end would read it as content. That scalar is written double-quoted
+        instead."""
         following = self._following(doc)
+        E.keep_end(doc, was_open, not following)
         if not _INDENTED_COMMENT(following):
             return
         fresh = _reread(doc.text, following)
@@ -519,7 +551,7 @@ class Handle:
         self._free()
         if self._moved(since) or seen != self._edits:
             return None
-        self._busy = get_ident()
+        self._begin()
         snap = P.Snapshot(doc)
         before = doc.text
         bounds = B.Bounds.of(self._p)
@@ -762,16 +794,20 @@ class Handle:
     def _apply(self, doc: Doc, work: Callable[[], bool]) -> None:
         """Run a patch that rolls itself back when it fails."""
         self._free()
-        self._busy = get_ident()
+        self._begin()
         snap = P.Snapshot(doc)
         before = doc.text
+        was_open = E.open_end(doc)
         try:
             if work():
+                doc.bounds = B.Bounds.of(self._p)
                 try:
-                    self._seal(doc)
+                    self._seal(doc, was_open)
                 except BaseException:
                     snap.restore()
                     raise
+                finally:
+                    doc.bounds = None
                 self.stamp[0] += 1
             return
         except E.Refusal as exc:

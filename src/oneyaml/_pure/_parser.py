@@ -296,7 +296,7 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
         return hdr_end, ""
     n0 = n
     if not s.endswith(("\n", "\r")):
-        # The last line of the input ends the scalar like a line break would.
+        # The break is added so that the last line can be matched like any other.
         s += "\n"
         n += 1
     b = k + 2 if s.startswith("\r\n", k) else k + 1
@@ -333,7 +333,13 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
     region = s[b:e]
     if "\r" in region:
         region = region.replace("\r\n", "\n").replace("\r", "\n")
-    value = _block_value(region, ci, style, chomp, True)
+    final_break = True
+    if e > n0 and s[max(s.rfind("\n", k, n0), s.rfind("\r", k, n0)) + 1 : n0].strip(" "):
+        # The input ends on a line of text, so the value has no final line break (production
+        # 165). A last line of spaces is read as though it were ended.
+        final_break = False
+        region = region[:-1]
+    value = _block_value(region, ci, style, chomp, final_break)
     e -= 2 if s.startswith("\r\n", e - 2) else 1
     return min(e, n0), value
 
