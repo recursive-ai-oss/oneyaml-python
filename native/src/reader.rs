@@ -19,6 +19,7 @@ use crate::errors::{Fail, panic_message, to_pyerr};
 use crate::hook;
 use crate::input::with_text;
 use crate::keyhash::SeededState;
+use crate::keylimit::{self, Keys};
 use crate::limits::Lim;
 use crate::ops::{self, Conv, Mode, Op, Prop};
 
@@ -91,6 +92,8 @@ struct Frame<'py, 's> {
     bytes: usize,
     /// How many nodes had been left to constructors when it opened.
     holes_at: usize,
+    /// Watches the keys of a mapping for `Limits.key_collisions`.
+    keys: Keys,
 }
 
 /// A node a registered constructor builds. Its events wait in a list, which stands in the
@@ -717,6 +720,7 @@ impl<'py, 's> Builder<'py, 's> {
             nodes: 0,
             bytes: 0,
             holes_at: self.holes.len(),
+            keys: Keys::default(),
         });
         Ok(())
     }
@@ -759,7 +763,11 @@ impl<'py, 's> Builder<'py, 's> {
                     // Merged entries first, then the mapping's own: its keys keep the merged
                     // keys' places and replace their values.
                     let merged = PyDict::new(py);
-                    for m in merge_sources(&sources)? {
+                    let sources = merge_sources(&sources)?;
+                    if self.lim.collisions != usize::MAX {
+                        keylimit::check_merge(&sources, &dict, self.lim.collisions, f.start)?;
+                    }
+                    for m in sources {
                         merged.update(m.as_mapping())?;
                     }
                     merged.update(dict.as_mapping())?;
@@ -780,6 +788,9 @@ impl<'py, 's> Builder<'py, 's> {
             }
         };
         if let Some(t) = &f.tag {
+            if self.lim.collisions != usize::MAX {
+                keylimit::check_tagged(t, &obj, self.lim.collisions, f.start)?;
+            }
             obj = self.tagged(t, obj, f.start)?;
         }
         if f.key_mode || f.freeze {
@@ -918,6 +929,7 @@ impl<'py, 's> Builder<'py, 's> {
             py,
             hooks,
             late,
+            lim,
             ..
         } = self;
         let Some(f) = stack.last_mut() else {
@@ -944,6 +956,9 @@ impl<'py, 's> Builder<'py, 's> {
                             _ => pending_merges.push((depth, vec![(obj, kat)])),
                         }
                         return Ok(());
+                    }
+                    if lim.collisions != usize::MAX {
+                        f.keys.admit(dict, &k, lim.collisions, kat)?;
                     }
                     let before = dict.len();
                     if let Err(e) = dict.set_item(&k, &obj) {

@@ -18,6 +18,8 @@ pub struct Lim {
     pub scalar: usize,
     pub documents: usize,
     pub digits: usize,
+    /// `Limits.key_collisions`; `usize::MAX` for no bound.
+    pub collisions: usize,
 }
 
 fn size(v: u64) -> usize {
@@ -36,6 +38,7 @@ impl Lim {
         scalar: usize::MAX,
         documents: usize::MAX,
         digits: 4300,
+        collisions: usize::MAX,
     };
 
     /// The `Limits()` object that stands for the defaults, once the package has registered it.
@@ -75,7 +78,9 @@ impl Lim {
     pub fn from_py(limits: &Bound<'_, PyAny>) -> PyResult<Self> {
         let t: (u64, u64, u64, u64, u64, u64, u64, u64, u64) =
             limits.getattr("_native")?.extract()?;
+        let collisions: Option<u64> = limits.getattr("key_collisions")?.extract()?;
         Ok(Lim {
+            collisions: collisions.map_or(usize::MAX, size),
             depth: size(t.0),
             nodes_factor: size(t.1),
             nodes_floor: size(t.2),
@@ -109,5 +114,72 @@ impl Lim {
     /// Bytes an alias expansion may copy once `read` bytes of the document are read.
     pub fn byte_budget(&self, read: usize) -> usize {
         self.bytes_factor.saturating_mul(read).max(self.bytes_floor)
+    }
+}
+
+/// A mapping with no more keys than this that are not strings cannot cost much.
+pub const FREE_KEYS: usize = 256;
+/// The bound is an average over the keys, taken over at least this many.
+const OVER_KEYS: usize = 1024;
+
+pub const COLLIDING: &str =
+    "a mapping has too many keys that collide in a hash table (Limits.key_collisions)";
+
+/// The slots CPython's `dict` probes while keys with these hashes are inserted, without the
+/// keys themselves. Strings hash differently in every process; numbers do not, so a document
+/// can hold keys chosen to collide, and building its dict then takes quadratic time. This is
+/// the same walk as `oneyaml._hashes.colliding_key`, so both backends refuse the same input.
+pub struct KeyTable {
+    cap: usize,
+    hashes: Vec<usize>,
+    table: Vec<bool>,
+    usable: usize,
+    passed: usize,
+    others: usize,
+}
+
+impl KeyTable {
+    pub fn new(cap: usize) -> Self {
+        KeyTable {
+            cap,
+            hashes: Vec::new(),
+            table: vec![false; 8],
+            usable: 5,
+            passed: 0,
+            others: 0,
+        }
+    }
+
+    /// Take the next distinct key; false when probing has gone past the bound.
+    pub fn add(&mut self, hash: isize, is_str: bool) -> bool {
+        let hash = usize::from_ne_bytes(hash.to_ne_bytes());
+        self.others += usize::from(!is_str);
+        let count = self.hashes.len() + 1;
+        let most = self.cap.saturating_mul(count.max(OVER_KEYS));
+        self.hashes.push(hash);
+        let mut from = count - 1;
+        if count > self.usable {
+            // The dict grows, and every key is placed again.
+            let size = self.table.len() * 2;
+            self.usable = size * 2 / 3;
+            self.table.clear();
+            self.table.resize(size, false);
+            from = 0;
+        }
+        let mask = self.table.len() - 1;
+        for &x in &self.hashes[from..] {
+            let mut i = x & mask;
+            let mut perturb = x;
+            while self.table[i] {
+                self.passed = self.passed.saturating_add(1);
+                if self.passed > most && self.others > FREE_KEYS {
+                    return false;
+                }
+                perturb >>= 5;
+                i = i.wrapping_mul(5).wrapping_add(perturb).wrapping_add(1) & mask;
+            }
+            self.table[i] = true;
+        }
+        true
     }
 }

@@ -30,7 +30,9 @@ The first release.
   style wrappers `Literal`, `Folded`, `SingleQuoted`, `DoubleQuoted`, `Plain`, `Flow` and `Block`,
   in edits and in `dumps` ([styles, positions and comments](docs/guide.md#styles-positions-and-comments)).
 - `Limits`, with defaults on every read, `Limits.untrusted()` for input you don't control and
-  `Limits.none()` ([limits](docs/guide.md#limits-and-untrusted-input)).
+  `Limits.none()` ([limits](docs/guide.md#limits-and-untrusted-input)). Edits and patches of a
+  document are held to its depth, input size and scalar size limits on both backends, and
+  `Limits.key_collisions`, on in `Limits.untrusted()`, refuses keys chosen to collide.
 - `YAMLError`, a `ValueError`, with `ParseError`, `LimitError`, `PatchError` and
   `StaleViewError`, each with `category`, `line` and `column` ([errors](docs/guide.md#errors)).
 - A native backend built on oneyaml for Rust and a pure-Python backend, chosen at import or with
@@ -40,5 +42,7 @@ The first release.
   ([migration guide](docs/migrating-from-pyyaml.md)).
 - `oneyaml.compat.ruamel`, a drop-in for the `YAML` class of ruamel.yaml 0.19 on lossless
   documents ([migration guide](docs/migrating-from-ruamel.md)).
+- Hostile and unusual input (keys nested very deeply, `!!python` tags in any encoding, byte order
+  marks between documents) is refused, or read, the same way by both backends.
 
 [Unreleased]: https://github.com/recursive-ai-oss/oneyaml-python/commits/main

@@ -18,9 +18,11 @@ A mapping's children are alternating key and value rows, a sequence's are its it
 from __future__ import annotations
 
 import re
+import struct
 from typing import Any
 
 from .._errors import YAMLError, make_error
+from .._hashes import FREE, MESSAGE, colliding_key, tagged_collides
 from .._limits import _NONE
 from .._types import FrozenMapping, Tagged, freeze
 from ._decode import detect
@@ -36,7 +38,15 @@ from ._parser import (
     linecol,
     parse_events,
 )
-from ._resolve import _WRONG_FOR_COLLECTION, COLLECTION_OK, KEYWORDS, NUMBER_START, WORD_START, Fail
+from ._resolve import (
+    _WRONG_FOR_COLLECTION,
+    COLLECTION_OK,
+    KEYWORDS,
+    NUMBER_START,
+    WORD_START,
+    Fail,
+    long_tag,
+)
 from ._resolve import number as _number
 from ._resolve import tagged_scalar as _tagged_scalar
 
@@ -51,7 +61,10 @@ _YAML = "tag:yaml.org,2002:"
 class Doc:
     """The rows of one document and the text of its region of the stream."""
 
-    __slots__ = ("amap", "anc", "en", "exp", "kind", "ps", "st", "sty", "sz", "tag", "text", "val")
+    __slots__ = (
+        "amap", "anc", "bounds", "collisions", "en", "exp", "kind", "ps", "st", "sty", "sz", "tag",
+        "text", "val",
+    )  # fmt: skip
 
     def __init__(self, text: str) -> None:
         self.text = text
@@ -66,6 +79,8 @@ class Doc:
         self.val: list[str | None] = []  # scalar text, or the name an alias uses
         self.amap: dict[int, int] | None = None  # alias row -> the row it stands for
         self.exp: tuple[list[int], list[int]] | None = None  # nodes and bytes a copy would hold
+        self.bounds: Any = None  # the limits of the edit that is running (see ``_bounds``)
+        self.collisions: int | None = None  # ``Limits.key_collisions`` of the stream
 
 
 def _err(text: str, off: int, message: str, category: str = "syntax") -> YAMLError:
@@ -351,13 +366,18 @@ def parse_stream(data: Any, limits: Any) -> Parsed:
                     raise _err(
                         text, e[2], f"a scalar is over the limit of {scalar_size} bytes", "limit"
                     )
-            elif e[0] == DOC_START:
+            if scalar_size < _NONE and long_tag(e, scalar_size):
+                raise _err(text, e[1], f"a tag is over the limit of {scalar_size} bytes", "limit")
+            if e[0] == DOC_START:
                 count += 1
                 if count > documents:
                     raise _err(
                         text, e[1], f"the stream has more than {documents} documents", "limit"
                     )
     docs, tail = build(text, events)
+    if limits.key_collisions is not None:
+        for doc in docs:
+            doc.collisions = limits.key_collisions
     _check_tags(text, docs)
     _check_keys(text, docs)
     return Parsed(docs, tail, codec, bom, limits)
@@ -382,6 +402,16 @@ def _check_tags(text: str, docs: list[Doc]) -> None:
             except ValueError:
                 pass  # a number too long for int(): the read reports it under the limits
         base += len(doc.text)
+
+
+def _unaligned(kv: Any) -> Any:
+    """A key for finding duplicates that keys chosen to collide do not slow down: numbers as
+    their bytes, whose hashes differ in every process."""
+    if isinstance(kv, int):
+        return kv.to_bytes(kv.bit_length() // 8 + 1, "little", signed=True)
+    if isinstance(kv, float):
+        return struct.pack("<d", kv + 0.0)  # -0.0 and 0.0 are one key
+    return kv
 
 
 def _check_keys(text: str, docs: list[Doc]) -> None:
@@ -436,7 +466,7 @@ def _check_keys(text: str, docs: list[Doc]) -> None:
                         )  # fmt: skip
                     if kv is not _NOPE and kv == kv and not isinstance(kv, (list, dict)):
                         # 1, 1.0 and true are three keys in a document: the type is part of it
-                        ident = (type(kv), kv)
+                        ident = (type(kv), kv if doc.collisions is None else _unaligned(kv))
                         if ident in seen:
                             raise _err(
                                 text, base + doc.st[j], "the mapping has a duplicate key",
@@ -808,6 +838,7 @@ def value_of(doc: Doc, row: int, limits: Any) -> Any:
                 built[t] = _walk(doc, t, cap, built, am, budget, charged)
         return _walk(doc, row, cap, built, am, budget, charged)
     except _Fail as exc:
+        exc = _first_fault(doc, row, exc)
         line, col = linecol(doc.text, exc.offset)
         raise make_error(exc.message, exc.category, line, col, exc.offset) from None
 
@@ -830,6 +861,8 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
             v = _make_map(doc, row, its) if is_map else its
             t = tags[row]
             if t is not None:
+                if doc.collisions is not None and tagged_collides(t, v, doc.collisions):
+                    raise _Fail(MESSAGE, "limit", doc.ps[row])
                 v = collection_tag(t, v, bool(is_map), doc, row)
             built[row] = v
             if stack:
@@ -867,18 +900,80 @@ def _walk(doc, root, cap, built, am, budget, charged=None):  # noqa: C901
     return result[0]
 
 
+def _check_key_depth(doc: Doc, row: int, keys: list) -> None:
+    """The same bound as a load, on the collection keys of the mapping at ``row``."""
+    from ._construct import KEY_DEPTH, _measure
+
+    sz = doc.sz
+    r = row + 1  # the first key's row
+    for k in keys:
+        # Without aliases a key cannot nest deeper than it has rows.
+        if (
+            (sz[r] > KEY_DEPTH or doc.amap)
+            and isinstance(k, (list, dict, Tagged))
+            and _measure(k, {})[2] > KEY_DEPTH
+        ):
+            message = f"a mapping key nests deeper than {KEY_DEPTH} levels"
+            raise _Fail(message, "limit", doc.st[row])
+        r += sz[r]
+        r += sz[r]  # past the value
+
+
+def _first_fault(doc: Doc, row: int, exc: _Fail) -> _Fail:
+    """``exc``, or the too deep key a load would have refused before it got there. It is
+    reported where the outermost key starts."""
+    from ._construct import deep_key
+
+    found = deep_key(_events(doc, row))
+    if found is None or (exc.category != "limit" and exc.offset < found[1]):
+        return exc
+    from ._construct import KEY_DEPTH
+
+    return _Fail(f"a mapping key nests deeper than {KEY_DEPTH} levels", "limit", found[1])
+
+
+def _events(doc: Doc, row: int) -> Any:
+    """The nodes under ``row`` as parser events, holding what ``deep_key`` reads of them."""
+    ends: list[tuple[int, int]] = []
+    for r in range(row, row + doc.sz[row]):
+        while ends and r >= ends[-1][0]:
+            yield (ends.pop()[1],)
+        kind = doc.kind[r]
+        if kind == K_SCALAR:
+            yield (SCALAR, 0, 0, 0, doc.anc[r])
+        elif kind == K_ALIAS:
+            yield (ALIAS, doc.st[r], doc.st[r], doc.val[r])
+        else:
+            is_map = kind == K_MAP
+            yield (MAP_START if is_map else SEQ_START, doc.ps[r], doc.ps[r], doc.anc[r])
+            ends.append((r + doc.sz[r], MAP_END if is_map else SEQ_END))
+    while ends:
+        yield (ends.pop()[1],)
+
+
 def _make_map(doc: Doc, row: int, items: list) -> dict:
     ks = items[0::2]
     vs = items[1::2]
     if len(ks) != len(vs):
         raise _Fail("a mapping key has no value", "syntax", doc.en[row])
+    cap = doc.collisions
     try:
-        d = dict(zip(ks, vs, strict=True))
-        if len(d) == len(ks):
-            return d
+        if cap is None or len(ks) <= FREE or {*map(type, ks)} == {str}:
+            d = dict(zip(ks, vs, strict=True))
+            if len(d) == len(ks):
+                return d
     except TypeError:
         pass
+    _check_key_depth(doc, row, ks)  # before anything hashes or compares them
     ks = [freeze(k, 1 << 62, 1 << 62)[0] if isinstance(k, (list, dict, Tagged)) else k for k in ks]
+    if cap is not None and len(ks) > FREE:
+        over = colliding_key(ks, cap)
+        if over is not None:
+            j = row + 1
+            for _ in range(over):
+                j += doc.sz[j]  # the key
+                j += doc.sz[j]  # its value
+            raise _Fail(MESSAGE, "limit", doc.st[j])
     d = {}
     for i, k in enumerate(ks):
         if k in d:

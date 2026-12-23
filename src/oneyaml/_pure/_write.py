@@ -151,6 +151,11 @@ def scalar_inline(
     raise TypeError(f"cannot write a {type(v).__name__} as YAML")
 
 
+class Unbuilt(str):
+    """The header of a block scalar whose text is over the room there is: its lines were not
+    put together. A caller that would have written it refuses the edit."""
+
+
 def block_scalar(
     s: str,
     style: str,
@@ -159,6 +164,7 @@ def block_scalar(
     chomp: str | None,
     par: int,
     indicator: bool,
+    largest: int | None = None,
 ) -> tuple[str, int] | None:
     """A literal (``|``) or folded (``>``) scalar: its header and content lines, without the
     break that ends the last line. Returns ``(text, trailing newline count)`` or None when the
@@ -166,7 +172,9 @@ def block_scalar(
 
     ``ci`` is the content indentation, ``par`` the indentation of the parent collection,
     ``chomp`` the old header's chomping indicator (a ``+`` stays while the value allows it) and
-    ``indicator`` whether the old header carried an indentation indicator."""
+    ``indicator`` whether the old header carried an indentation indicator. Text of more than
+    ``largest`` characters is not built (indentation times lines can be far more than the
+    string): what comes back is then ``Unbuilt``."""
     if _BLOCK_BAD.search(s) or "\r" in s:
         return None
     body = s.rstrip("\n")
@@ -192,18 +200,39 @@ def block_scalar(
             return None
         head += str(n)
     head += ch
+    if style == ">":
+        if any(line[:1] == "\t" for line in lines):
+            return None
+        # The non-empty lines, and the line breaks to write between each and the next.
+        parts = re.split(r"(\n+)", body)
+        text, breaks = parts[0::2], []
+        for before, run, after_it in zip(text, parts[1::2], text[1:], strict=False):
+            # Folding turns one break between two lines of text into a space, so one more is
+            # written there. A line that starts with a space keeps the breaks around it, and
+            # empty lines before the first one need the break that ends the header.
+            kept = before and (before[0] == " " or after_it[0] == " ")
+            breaks.append(len(run) + (0 if kept else 1))
+    if largest is not None:
+        # The exact length of what would be built below.
+        if style == "|":
+            filled = len(lines) - lines.count("")
+            size = len(lines) * len(nl) + sum(map(len, lines)) + filled * ci
+        else:
+            filled = len(text) - text.count("")
+            size = sum(map(len, text)) + filled * ci
+            size += len(nl) * (sum(breaks) + bool(text[0]))
+        if len(head) + size > largest:
+            return Unbuilt(head), t
     pad = " " * ci
     out = [head]
     if style == "|":
         for line in lines:
             out.append(nl + (pad + line if line else ""))
     else:
-        if any(line[:1] in " \t" for line in lines if line) or lines[0] == "":
-            return None
-        parts = re.split(r"(\n+)", body)
-        out.append(nl + pad + parts[0])
-        for i in range(1, len(parts), 2):
-            out.append(nl * (len(parts[i]) + 1) + pad + parts[i + 1])
+        if text[0]:
+            out.append(nl + pad + text[0])
+        for count, line in zip(breaks, text[1:], strict=True):
+            out.append(nl * count + pad + line)
     return "".join(out), t
 
 
@@ -313,7 +342,15 @@ def _flow_map_items(seq: list[Any], hint: str | None) -> list[Any]:
         if type(w) is tuple and w[0] == "k":
             if w[2]:
                 out.append(", ")
-            out.append(scalar_inline(w[1], hint, True, True)[0] + ": ")
+            key = w[1]
+            tag = ""
+            if isinstance(key, Tagged):
+                tag, key = tag_text(key.tag) + " ", key.value
+            if is_collection(key):
+                # A collection as a key takes the explicit form; written from the same stack.
+                out += ["? ", ("v", w[1]), ": "]
+            else:
+                out.append(tag + scalar_inline(key, hint, True, True)[0] + ": ")
         else:
             out.append(w)
     return out
@@ -333,6 +370,8 @@ def block_text(
     inline_first: bool = False,
     following: int = 1,
     after: int | None = None,
+    bounds: Any = None,
+    gone: str = "",
 ) -> str:
     """A non-empty collection in block style; lines are joined with the layout's break and
     the last line has none. With ``inline_first`` the first line carries no indentation (it
@@ -341,7 +380,11 @@ def block_text(
     ``following`` is how many line breaks the text after this one supplies at once: a keep
     scalar (``|+``) ending the text writes the rest of the blank lines it needs. ``after`` is the
     indentation of a comment line that follows: a block scalar that ends the text and is not
-    indented deeper than it would swallow the comment."""
+    indented deeper than it would swallow the comment.
+
+    ``bounds`` are the limits of the document being edited and ``gone`` the text this takes the
+    place of: rendering stops as soon as it is past what the size limit leaves room for."""
+    room = None if bounds is None else bounds.room(gone)
     nl = lay.nl
     step = lay.step
     out: list[str] = []
@@ -357,7 +400,13 @@ def block_text(
     bare = Layout(step, lay.seq_off, nl)
     if inline_first:
         cur = ""
+    size = counted = 0
     while stack:
+        if room is not None and counted < len(out):
+            size += sum(map(len, out[counted:])) + len(nl) * (len(out) - counted)
+            counted = len(out)
+            if size - len(nl) > room:
+                raise bounds.too_large()
         fr = stack[-1]
         ents, i, ind, is_map = fr
         if i >= len(ents):
@@ -412,7 +461,7 @@ def block_text(
             last = all(f[1] >= len(f[0]) for f in stack)
             written = None
             for style in styles:
-                blk = block_scalar(x, style, ci, nl, None, ind, False)
+                blk = block_scalar(x, style, ci, nl, None, ind, False, room)
                 if blk is None or (after is not None and after >= ci and last):
                     continue
                 text, t = blk
@@ -420,6 +469,8 @@ def block_text(
                 if t > 1 and last:
                     extra = t - following  # this scalar ends the text
                 if extra >= 0:
+                    if type(text) is Unbuilt:
+                        raise bounds.too_large()
                     written = (tag + " " if tag else "") + text + nl * extra
                     break
             if written is not None:
@@ -427,6 +478,10 @@ def block_text(
                 continue
         text, _style, _val = scalar_inline(x, lay.hint if len(stack) == 1 else None)
         out.append(line + " " + (tag + " " if tag else "") + text)
+    if room is not None:
+        size += sum(map(len, out[counted:])) + len(nl) * (len(out) - counted)
+        if size - len(nl) > room:
+            raise bounds.too_large()
     return nl.join(out)
 
 

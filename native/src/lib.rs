@@ -15,6 +15,7 @@ mod hook;
 mod hybrid;
 mod input;
 mod keyhash;
+mod keylimit;
 mod limits;
 mod ops;
 mod options;

@@ -487,7 +487,7 @@ def tainted(doc, toks):
     """True when the node, or an ancestor of it, carries an anchor (an edit changes its aliases)."""
     try:
         loc = E.locate(doc, toks)
-    except PatchError:
+    except E.Refusal:
         if not toks:
             return False
         return tainted(doc, toks[:-1])
@@ -497,7 +497,7 @@ def tainted(doc, toks):
 def via_alias(doc, toks):
     try:
         return E.locate(doc, toks).alias
-    except PatchError:
+    except E.Refusal:
         return False
 
 

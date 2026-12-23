@@ -99,6 +99,17 @@ NATIVE_DOCUMENT_DEVIATIONS = {
         "test_a_mark_that_starts_a_prefix_line_is_zero_width_for_errors",
         "native",
     ): "the native engine counts the mark as a column",
+    # The engine writes a literal block where a flow collection stood.
+    (
+        "test_replacing_a_collection_takes_the_comments_it_owns",
+        "native-over-a-flow-mapping",
+    ): "the native engine writes a literal block over a flow collection",
+    **{
+        ("test_multi_line_text_over_a_flow_collection_stays_on_its_line", f"native-{name}"): (
+            "the native engine writes a literal block over a flow collection"
+        )
+        for name in ("sequence", "mapping", "empty sequence", "empty mapping")
+    },
 }
 
 _DEVIATION_MODULES = ("test_pure_events", "test_load", "test_load_edges")

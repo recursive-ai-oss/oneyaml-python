@@ -15,10 +15,12 @@ node is complete, and an alias met earlier is refused as soon as it is read.
 from __future__ import annotations
 
 import sys
+from functools import partial as partial_map
 from itertools import islice
 from typing import Any
 
 from .._errors import YAMLError, make_error
+from .._hashes import FREE, MESSAGE, colliding_key, tagged_collides
 from .._limits import _NONE
 from .._types import FrozenMapping, Tagged, freeze
 from ._decode import decode
@@ -41,6 +43,7 @@ from ._resolve import (
     NUMBER_START,
     WORD_START,
     Fail,
+    long_tag,
     number,
     tagged_scalar,
 )
@@ -97,6 +100,7 @@ def parse(data: Any, limits: Any, schema: str = "core", multi: bool = True) -> P
         None if digits >= _NONE else digits,
         None if depth >= _NONE else depth,
         (nf, nfloor, bf, bfloor),
+        limits.key_collisions,
     )
     try:
         try:
@@ -107,6 +111,7 @@ def parse(data: Any, limits: Any, schema: str = "core", multi: bool = True) -> P
             # that comes before the syntax error first.
             raw = exc.__dict__.pop("raw_events", None)
             if raw:
+                _check_key_depth(text, raw, multi, args, schema)
                 _build(text, raw, multi, *args, partial=True, schema=schema)
             raise
         if scalar_size < _NONE or documents < _NONE:
@@ -122,10 +127,92 @@ def build(parsed: Parsed, multi: bool, schema: str = "core", hooks: tuple | None
     try:
         docs = _build(parsed.text, parsed.events, multi, *parsed.args, schema=schema, hooks=hooks)
     except Fail as exc:
-        raise _fail_error(parsed.text, exc) from None
+        fault = exc
+        try:
+            _check_key_depth(parsed.text, parsed.events, multi, parsed.args, schema)
+        except Fail as first:
+            fault = first
+        raise _fail_error(parsed.text, fault) from None
     if multi:
         return docs
     return docs[0] if docs else None
+
+
+def deep_key(events: Any) -> tuple[int, int] | None:
+    """Where a load that builds as it reads refuses a key as nested too deeply: the index of the
+    event at which it does, and the offset where the outermost key starts. None if it never does.
+
+    A build here meets a key only once it is complete, so this walk is how a refused input gets
+    the same answer from both backends. It runs only after a failure."""
+    # An open collection: [its own nodes are keys, is a mapping, children, tallest child,
+    # anchor, is inside a key]
+    stack: list[list] = []
+    heights: dict[str, Any] = {}
+    depth = start = 0
+    for i, e in enumerate(events):
+        k = e[0]
+        if k == DOC_START:
+            heights = {}
+            continue
+        if k == DOC_END:
+            continue
+        top = stack[-1] if stack else None
+        in_key = top is not None and (top[0] or (top[1] and not top[2] & 1))
+        if k in (MAP_START, SEQ_START):
+            if in_key:
+                if not depth:
+                    start = e[2]
+                if depth >= KEY_DEPTH:
+                    return i, start
+                depth += 1
+            anchor = e[3]
+            # An anchored key is built as written and frozen when it is complete.
+            frame = [in_key and anchor is None, k == MAP_START, 0, 0, anchor, in_key]
+            if anchor is not None:
+                heights[anchor] = frame
+            stack.append(frame)
+            continue
+        if k == SCALAR:
+            height = 0
+            if e[4] is not None:
+                heights[e[4]] = 0
+        elif k == ALIAS:
+            height = heights.get(e[3], 0)
+            if type(height) is not int:
+                height = 0  # inside the node it names: the build refuses that
+            if in_key and depth + height > KEY_DEPTH:
+                return i, start if depth else e[1]
+        elif k in (MAP_END, SEQ_END):
+            frame = stack.pop()
+            _, _, _, tallest, anchor, was_key = frame
+            height = tallest + 1
+            if was_key:
+                depth -= 1
+            if anchor is not None:
+                if heights.get(anchor) is frame:
+                    heights[anchor] = height
+                if was_key and depth + height > KEY_DEPTH:
+                    return i, start
+        else:
+            continue
+        if stack:
+            parent = stack[-1]
+            parent[2] += 1
+            if height > parent[3]:
+                parent[3] = height
+    return None
+
+
+def _check_key_depth(text: str, events: list[tuple], multi: bool, args: tuple, schema: str) -> None:
+    """Raise what a load meets first in ``events`` if they hold a key that is nested too deeply."""
+    found = deep_key(events)
+    if found is None:
+        return
+    i, offset = found
+    # An alias is charged to the budgets before its depth is looked at.
+    before = events[: i + (events[i][0] == ALIAS)]
+    _build(text, before, multi, *args, partial=True, schema=schema)
+    raise Fail(f"a mapping key nests deeper than {KEY_DEPTH} levels", "limit", offset)
 
 
 def _fail_error(text: str, exc: Fail) -> YAMLError:
@@ -204,6 +291,7 @@ def load_with(
         None if digits >= _NONE else digits,
         None if depth >= _NONE else depth,
         (nf, nfloor, bf, bfloor),
+        limits.key_collisions,
     )
     # The native reader checks the input and scalar sizes and the document count itself.
     try:
@@ -222,6 +310,8 @@ def _check_sizes(events: list[tuple], scalar_size: int, documents: int) -> None:
     """The limits that need only a look at the events (most callers set neither)."""
     if scalar_size < _NONE:
         for e in events:
+            if long_tag(e, scalar_size):
+                raise Fail(f"a tag is over the limit of {scalar_size} bytes", "limit", e[1])
             if e[0] == SCALAR:
                 v = e[7]
                 if len(v) > scalar_size or (
@@ -253,6 +343,7 @@ def _build(  # noqa: C901
     cap: int | None,
     depth: int | None,
     budget: tuple[int, int, int, int],
+    collisions: int | None = None,
     partial: bool = False,
     schema: str = "core",
     hooks: tuple | None = None,
@@ -278,6 +369,10 @@ def _build(  # noqa: C901
         number, tagged_scalar, tag_collection = _hooked(
             number, tagged_scalar, tag_collection, *hooks
         )
+    merge_map = _map_merging
+    if collisions is not None:
+        make_map = partial_map(make_map, cap=collisions)
+        merge_map = partial_map(_map_merging, cap=collisions)
     merge_seen = False
     missing = _MISSING
     # Where the document began (event index and offset), the collections closed since, and what
@@ -325,13 +420,15 @@ def _build(  # noqa: C901
                 add = cur.append
                 if k == MAP_END:
                     if merge_seen:
-                        v = _map_merging(buf, e0, e, events, info, wide, intern_key, make_map)
+                        v = merge_map(buf, e0, e, events, info, wide, intern_key, make_map)
                     else:
                         v = make_map(buf, e0, e, events, info, wide, intern_key)
                 else:
                     v = buf
                 tag = e0[4]
                 if tag is not None:
+                    if collisions is not None and tagged_collides(tag, v, collisions):
+                        raise Fail(MESSAGE, "limit", e0[2])
                     v = tag_collection(tag, v, k == MAP_END, e0)
                 add(v)
                 a = e0[3]
@@ -496,14 +593,14 @@ def _tag_collection(tag: str, v: Any, is_map: bool, e0: tuple) -> Any:
     return Tagged(tag, v)
 
 
-def _map(buf, e0, e_end, events, info, wide, intern_key):
+def _map(buf, e0, e_end, events, info, wide, intern_key, cap=None):
     """The dict of a mapping from its alternating keys and values."""
     ks = buf[0::2]
     vs = buf[1::2]
     if len(ks) != len(vs):
         raise Fail("a mapping key has no value", "syntax", e_end[1])
     try:
-        if not wide:
+        if not wide and (cap is None or len(ks) <= FREE or {*map(type, ks)} == {str}):
             if {*map(type, ks)} == {str}:
                 ks = list(map(intern_key, ks, ks))
             d = dict(zip(ks, vs, strict=True))
@@ -513,7 +610,7 @@ def _map(buf, e0, e_end, events, info, wide, intern_key):
         pass  # an unhashable key: a collection, frozen below
     except RecursionError:
         raise _too_deep(events, e0, 0) from None
-    return _map_slow(ks, vs, e0, events, info, wide)
+    return _map_slow(ks, vs, e0, events, info, wide, cap=cap)
 
 
 def _too_deep(events, e0, index: int) -> Fail:
@@ -524,7 +621,7 @@ def _too_deep(events, e0, index: int) -> Fail:
     )
 
 
-def _map_slow(ks, vs, e0, events, info, wide, strict=True):
+def _map_slow(ks, vs, e0, events, info, wide, strict=True, cap=None):
     """A mapping with keys that need care: collections to freeze, and equal-looking keys."""
     for i, k in enumerate(ks):
         t = type(k)
@@ -546,6 +643,8 @@ def _map_slow(ks, vs, e0, events, info, wide, strict=True):
                 "limit",
                 _key_offset(events, e0, i),
             )
+    if cap is not None and len(ks) > FREE:
+        _check_keys(ks, events, e0, cap)
     d: dict[Any, Any] = {}
     for i, k in enumerate(ks):
         if not strict:
@@ -577,6 +676,16 @@ def _map_slow(ks, vs, e0, events, info, wide, strict=True):
     return d
 
 
+def _check_keys(ks: list, events: list[tuple], e0: tuple, cap: int) -> None:
+    """``Limits.key_collisions``, before the dict of a mapping's keys is built."""
+    try:
+        index = colliding_key(ks, cap)
+    except RecursionError:
+        raise _too_deep(events, e0, 0) from None
+    if index is not None:
+        raise Fail(MESSAGE, "limit", _key_offset(events, e0, index))
+
+
 def _key_offset(events: list[tuple], e0: tuple, index: int) -> int:
     """The offset of the ``index``-th key of the mapping that began with event ``e0``.
 
@@ -600,7 +709,7 @@ def _key_offset(events: list[tuple], e0: tuple, index: int) -> int:
     return e0[1]
 
 
-def _map_last_wins(buf, e0, e_end, events, info, wide, intern_key):
+def _map_last_wins(buf, e0, e_end, events, info, wide, intern_key, cap=None):
     """The dict of a mapping where a repeated key keeps its last value (PyYAML's behaviour)."""
     ks = buf[0::2]
     vs = buf[1::2]
@@ -609,15 +718,16 @@ def _map_last_wins(buf, e0, e_end, events, info, wide, intern_key):
     try:
         if {*map(type, ks)} == {str}:
             ks = list(map(intern_key, ks, ks))
-        return dict(zip(ks, vs, strict=True))
+        if cap is None or len(ks) <= FREE or {*map(type, ks)} == {str}:
+            return dict(zip(ks, vs, strict=True))
     except TypeError:
         pass  # an unhashable key: a collection, frozen below
     except RecursionError:
         raise _too_deep(events, e0, 0) from None
-    return _map_slow(ks, vs, e0, events, info, wide, False)
+    return _map_slow(ks, vs, e0, events, info, wide, False, cap)
 
 
-def _map_merging(buf, e0, e_end, events, info, wide, intern_key, own_map=None):
+def _map_merging(buf, e0, e_end, events, info, wide, intern_key, own_map=None, cap=None):
     """A mapping that holds ``<<`` keys: the merged entries come first, the mapping's own
     entries replace theirs. In a list of mappings the first one wins.
 
@@ -625,7 +735,7 @@ def _map_merging(buf, e0, e_end, events, info, wide, intern_key, own_map=None):
     key is an error, ``<<`` included. The YAML 1.1 rules let the last one win."""
     if len(buf) % 2:
         raise Fail("a mapping key has no value", "syntax", e_end[1])
-    strict = own_map is _map
+    strict = own_map is _map or getattr(own_map, "func", None) is _map
     merges: list[dict] = []
     own: list[Any] = []
     seen_merge = False
@@ -650,9 +760,17 @@ def _map_merging(buf, e0, e_end, events, info, wide, intern_key, own_map=None):
                 )
             merges.append(m)
     merged: dict = {}
-    for m in merges:
-        merged.update(m)
-    merged.update((own_map or _map_last_wins)(own, e0, e_end, events, info, wide, intern_key))
+    if cap is None:
+        for m in merges:
+            merged.update(m)
+    mine = (own_map or _map_last_wins)(own, e0, e_end, events, info, wide, intern_key)
+    if cap is not None:
+        # The merged dict has the keys of every source.
+        if colliding_key([k for m in (*merges, mine) for k in m], cap) is not None:
+            raise Fail(MESSAGE, "limit", e0[1])
+        for m in merges:
+            merged.update(m)
+    merged.update(mine)
     # What an alias to this mapping stands for is the mapping as written, merged sources
     # included: that is what a copy of the text would hold, and what the budget must charge.
     nodes, size, height = 1, 0, 0

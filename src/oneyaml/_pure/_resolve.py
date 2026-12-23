@@ -9,6 +9,7 @@ from typing import Any
 
 from .._types import Tagged, big_int
 from .._yaml11 import est_digits
+from ._parser import MAP_START, SCALAR, SEQ_START
 
 NAN = float("nan")  # one object, so a dict finds a repeated ``.nan`` key
 INF = float("inf")
@@ -152,3 +153,13 @@ def tagged_scalar(tag: str, v: str, cap: int | None, wide: dict[int, float]) -> 
     else:
         raise Fail(f"a !!{kind} tag cannot be put on a scalar")
     raise Fail(f"{v!r} is not a valid {tag[len(_YAML) :]} value")
+
+
+def long_tag(e: tuple, cap: int) -> bool:
+    """Whether the event's tag, resolved, is over ``scalar_size``: a tag is bounded as a scalar
+    is."""
+    kind = e[0]
+    tag = e[5] if kind == SCALAR else e[4] if kind in (MAP_START, SEQ_START) else None
+    return tag is not None and (
+        len(tag) > cap or (len(tag) * 4 > cap and len(tag.encode("utf-8", "surrogatepass")) > cap)
+    )

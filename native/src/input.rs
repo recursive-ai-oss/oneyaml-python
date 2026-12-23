@@ -79,6 +79,53 @@ fn from_bytes<T>(
     }
 }
 
+const BOM: char = '\u{feff}';
+
+fn blank_or_comment(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    rest.is_empty() || rest.starts_with('#')
+}
+
+fn marker(line: &str) -> Option<&str> {
+    let rest = line
+        .strip_prefix("---")
+        .or_else(|| line.strip_prefix("..."))?;
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(rest)
+}
+
+/// Whether every line of `before` belongs to the prefix of one document: only marks, blank
+/// lines and comments back to the start of the stream or to a document end marker.
+fn in_prefix(before: &str) -> bool {
+    for line in before.rsplit(['\n', '\r']) {
+        if line.starts_with("...") && marker(line).is_some_and(blank_or_comment) {
+            return true;
+        }
+        if !blank_or_comment(line.trim_start_matches(BOM)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// How many byte order marks open the line of the byte at `at` without taking a column: those
+/// that begin a document prefix. (The marks that open the stream are `locate`'s to skip.)
+fn prefix_marks(text: &str, at: usize) -> usize {
+    let Some(head) = text.get(..at) else { return 0 };
+    let Some(start) = head.rfind(['\n', '\r']).map(|i| i + 1) else {
+        return 0;
+    };
+    let line = &head[start..];
+    let rest = line.trim_start_matches(BOM);
+    let marks = (line.len() - rest.len()) / BOM.len_utf8();
+    if marks > 0
+        && (marker(rest).is_some() || blank_or_comment(rest) || in_prefix(&head[..start - 1]))
+    {
+        marks
+    } else {
+        0
+    }
+}
+
 /// A decoding error. The engine puts the text decoded up to the bad byte in `so_far`; the error
 /// is at the first ill-formed byte, and the column counts the characters before it.
 pub fn encoding_error(
@@ -88,5 +135,7 @@ pub fn encoding_error(
     so_far: &str,
     events: Option<Vec<String>>,
 ) -> PyErr {
-    raise(py, message, "encoding", locate(so_far, at), events)
+    let at_line = locate(so_far, at)
+        .map(|(line, column, offset)| (line, column - prefix_marks(so_far, at), offset));
+    raise(py, message, "encoding", at_line, events)
 }

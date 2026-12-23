@@ -12,9 +12,9 @@ the document as it was.
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any
 
-from .._errors import PatchError
 from .._styles import StyledStr
 from .._types import Tagged
 from . import _tree as T
@@ -32,8 +32,20 @@ _CORE_SCALAR_TAGS = {
 }
 
 
-def refuse(category: str, message: str) -> PatchError:
-    return PatchError(message, category=category)
+class Refusal(Exception):
+    """An edit that cannot be made. It is not the library's error: building that one can run the
+    caller's code (a finalizer, say), which may edit the document, so it is built only after the
+    document has been put back."""
+
+    def __init__(self, message: str, category: str) -> None:
+        super().__init__(message)
+        self.message = message
+        self.category = category
+        self.index: int | None = None  # the patch operation that was refused
+
+
+def refuse(category: str, message: str) -> Refusal:
+    return Refusal(message, category)
 
 
 class ThroughAlias(Exception):
@@ -378,31 +390,40 @@ def scalar_extent(doc: Doc, r: int) -> int:
     return e
 
 
-def node_extent(doc: Doc, r: int, above: int | None = None) -> int:
+def node_extent(doc: Doc, r: int, above: int | None = None, replaced: bool = False) -> int:
     """The end of a node, with the blank lines of a keep scalar that ends it. A block collection
     also takes the comments of its last line and the comment lines indented deeper than
-    ``above`` (the column of the entry that holds it; its own column when None)."""
+    ``above`` (the column of the entry that holds it; its own column when None). Behind a block
+    scalar that does not keep its blank lines, those comments are taken only when the node is
+    ``replaced``: left in place, one could be read as content of what takes its place."""
     last = r + doc.sz[r] - 1
-    if doc.kind[last] == K_SCALAR and doc.sty[last] in "|>":
-        return max(doc.en[r], scalar_extent(doc, last))
-    e = doc.en[r]
+    ends_in_block = doc.kind[last] == K_SCALAR and doc.sty[last] in "|>"
+    if ends_in_block:
+        e = max(doc.en[r], scalar_extent(doc, last))
+        # A keep scalar's lines end the node: a comment behind them stays where it is.
+        if not replaced or last == r or scalar_header(doc, last)[0] == "+":
+            return e
+    else:
+        e = doc.en[r]
     if doc.kind[r] in (K_MAP, K_SEQ) and doc.sty[r] == "b":
         # The comments of a block collection's last line, and the comment lines indented deeper
         # than its entries, belong to its last entry, so they belong to the collection.
         text = doc.text
-        e += len(_line_comment(text, e))
+        if not ends_in_block:
+            e += len(_line_comment(text, e))  # in a block scalar, "#" is content
         kc = col(text, doc.st[r]) if above is None else above
         b = e if e > 0 and text[e - 1] in "\r\n" else next_line(text, e)
-        owned = False
+        owned = -1  # the end of the last comment line taken
         while b < len(text):
             m = _COMMENT_LINE(text, b)
             if m and len(m.group(1)) > kc:
-                b = next_line(text, m.end())
-                owned = True
+                b = owned = next_line(text, m.end())
+            elif ends_in_block and text[b : line_end(text, b)].strip(" \t") == "":
+                b = next_line(text, b)  # blank lines behind a clipped scalar, before a comment
             else:
                 break
-        if owned:
-            e = b
+        if owned >= 0:
+            e = owned
     return e
 
 
@@ -447,6 +468,14 @@ def splice(
     ``anc`` are the collections that hold the change. ``ends`` is ``(old, new)``: the end of the
     changed node before and after, for ancestors that ended with it."""
     text = doc.text
+    # A line that follows the change must still start a line. Every writer above sees to that;
+    # this refuses the edit, rather than join two lines, should one of them ever not.
+    if b < len(text) and b and text[b - 1] in "\r\n":
+        before = new[-1] if new else text[a - 1] if a else "\n"
+        if before not in "\r\n\ufeff":
+            raise refuse("other", "the edit would not read back")
+    if doc.bounds is not None:
+        doc.bounds.splice(text, a, b, new, rows, anc)
     delta = len(new) - (b - a)
     doc.text = text[:a] + new + text[b:]
     n_new = len(rows.kind) if rows is not None else 0
@@ -515,7 +544,8 @@ def snippet_rows(snippet: str, pad: int, base: int, trail: int = 1, nl: str = "\
     # A final line break is added for parsing: the text after the snippet supplies it in the
     # document, and a keep scalar at the end holds its blank lines only because of it.
     text = " " * pad + snippet + nl * trail
-    events = parse_events(text)
+    # The splice that puts these rows in holds them to the document's own depth limit.
+    events = parse_events(text, sys.maxsize)
     docs, _ = T.build(text, events)
     d = docs[0]
     shift = base - pad
@@ -523,17 +553,33 @@ def snippet_rows(snippet: str, pad: int, base: int, trail: int = 1, nl: str = "\
         d.ps[:] = [x + shift for x in d.ps]
         d.st[:] = [x + shift for x in d.st]
         d.en[:] = [x + shift for x in d.en]
+    d.text = ""  # only the rows are wanted: the text is the caller's
     return d
 
 
+def _largest(doc: Doc) -> int | None:
+    """The most text a block scalar may be written with under the document's size limit."""
+    return None if doc.bounds is None else doc.bounds.room(doc.text)
+
+
 def new_block(
-    doc: Doc, value: Any, indent: int, lay: W.Layout, inline_first: bool, pos: int, extra: int = 0
+    doc: Doc,
+    value: Any,
+    indent: int,
+    lay: W.Layout,
+    inline_first: bool,
+    pos: int,
+    extra: int = 0,
+    start: int | None = None,
 ) -> tuple[str, int]:
     """The block text for ``value`` that is followed by the document text from ``pos`` (and by
-    ``extra`` line breaks of its own), and how many breaks follow it."""
+    ``extra`` line breaks of its own), and how many breaks follow it. ``start`` is where the
+    text it replaces begins, when it replaces ``text[start:pos]``."""
     text = doc.text
     following = extra + following_breaks(text, pos)
-    block = W.block_text(value, indent, lay, inline_first, following, comes_after(text, pos))
+    gone = "" if start is None else text[start:pos]
+    after = comes_after(text, pos)
+    block = W.block_text(value, indent, lay, inline_first, following, after, doc.bounds, gone)
     return block, following
 
 
@@ -614,8 +660,8 @@ def _step_of_map(doc: Doc, m: int, anc: list[int]) -> int | None:
 
 
 def doc_step(doc: Doc, parent: int, anc: list[int]) -> int:
-    """The document's block indentation step (the kit's rule: the enclosing mapping's own step
-    first, else the nearest preceding nested mapping's, else two)."""
+    """The document's block indentation step (the enclosing mapping's own step first,
+    else the nearest preceding nested mapping's, else two)."""
     chain = [*anc]
     if parent >= 0 and (not chain or chain[-1] != parent):
         chain.append(parent)
@@ -789,8 +835,9 @@ def _line_comment(text: str, pos: int) -> str:
     return (m.group(1) + m.group(2)) if m else ""
 
 
-def replace_value(doc: Doc, loc: Loc, value: Any) -> None:
-    """Make the node at ``loc`` hold ``value``, changing only that node's text."""
+def replace_value(doc: Doc, loc: Loc, value: Any, keep_tag: bool = False) -> None:
+    """Make the node at ``loc`` hold ``value``, changing only that node's text. ``keep_tag``:
+    the node is the same collection, emptied, and stays tagged as it was."""
     r = loc.row
     if loc.alias:
         raise refuse("refused-alias", "the path goes through an alias")
@@ -806,7 +853,10 @@ def replace_value(doc: Doc, loc: Loc, value: Any) -> None:
     if is_bytes:
         new_tag = _YAML + "binary"
     old_tag = doc.tag[r]
-    keep_old = new_tag is None and tag_survives(old_tag, tv)
+    keep_old = keep_tag or (new_tag is None and tag_survives(old_tag, tv))
+    # A custom tag stays on a scalar; one that described a collection says nothing of a scalar.
+    if keep_old and not keep_tag and doc.kind[r] in (K_MAP, K_SEQ) and not W.is_collection(tv):
+        keep_old = old_tag == "!" or old_tag.startswith(_YAML)
     row_tag = old_tag if keep_old else new_tag
     anchor = doc.anc[r]
     if tv is None and new_tag is None and _is_null(doc, r):
@@ -823,7 +873,9 @@ def replace_value(doc: Doc, loc: Loc, value: Any) -> None:
         _put_inline(doc, loc, tv, coll, is_bytes, pr, anchor, row_tag, slot_kind, ind_end, pflow)
 
 
-def _inline_target(doc: Doc, loc: Loc, slot_kind: str, ind_end: int) -> tuple[int, int, str, str]:
+def _inline_target(
+    doc: Doc, loc: Loc, slot_kind: str, ind_end: int, emptied: bool = False
+) -> tuple[int, int, str, str]:
     """Where inline text for the node goes: ``(a, b, prefix, suffix)``; the node's text from
     ``a`` to ``b`` is replaced by ``prefix + new + suffix``."""
     r = loc.row
@@ -865,7 +917,8 @@ def _inline_target(doc: Doc, loc: Loc, slot_kind: str, ind_end: int) -> tuple[in
         return a, a, prefix, suffix
     if k in (K_MAP, K_SEQ) and doc.sty[r] == "b" and slot_kind in ("map", "seq"):
         # a block collection becomes inline: it stays on the key's line, with the comment there
-        e2 = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end))
+        # An emptied collection is what a removal leaves: comments stay as they were.
+        e2 = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end), not emptied)
         return (
             ind_end,
             e2 + (len(_line_comment(text, e2)) if e2 == en0 else 0),
@@ -875,7 +928,8 @@ def _inline_target(doc: Doc, loc: Loc, slot_kind: str, ind_end: int) -> tuple[in
     if k == K_SCALAR and doc.sty[r] in "|>":
         b = scalar_extent(doc, r)
     else:
-        b = node_extent(doc, r) if k in (K_MAP, K_SEQ) else en0
+        replaced = slot_kind != "root" and not emptied
+        b = node_extent(doc, r, replaced=replaced) if k in (K_MAP, K_SEQ) else en0
     return ps0, b, "", ""
 
 
@@ -913,9 +967,9 @@ def _put_inline(
             pass  # the wrapper says how; a block style that did not fit is double-quoted
         elif isinstance(tv, str) and old_block and not pflow:
             blk = _block_for(doc, loc, r, tv, sty0, en0, en_ext, nl)
-        elif isinstance(tv, str) and "\n" in tv and k in (K_MAP, K_SEQ) and not pflow:
-            # Text with line breaks that takes the place of a collection is new content, so it
-            # is a literal block (only an inline scalar's replacement stays on its line, quoted).
+        elif isinstance(tv, str) and "\n" in tv and k in (K_MAP, K_SEQ) and doc.sty[r] == "b":
+            # Text with line breaks that takes the place of a block collection is new content,
+            # so it is a literal block; over a scalar or a flow collection it stays on its line.
             blk = _block_over_collection(doc, loc, tv, slot_kind, ind_end, nl)
         if blk is not None:
             content, style, valtext = blk, sty0 if old_block else "|", tv
@@ -925,9 +979,9 @@ def _put_inline(
     if slot_kind == "map" and ind_end < 0:
         _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext, row_kind)
         return
-    a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
+    a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end, is_empty_coll)
     full = prefix + pr + content + suffix
-    if blk is None and b > a and text[b - 1] in "\r\n" and not full.endswith(("\r", "\n")):
+    if b > a and text[b - 1] in "\r\n" and not full.endswith(("\r", "\n")):
         full += nl  # the old text ended with its line break (a keep scalar): give it back
     ps_new = a + len(prefix)
     st_new = ps_new + len(pr)
@@ -981,10 +1035,11 @@ def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
     if after is not None and after >= ci:
         return False  # the comment below would be read as content
     for style in W.block_styles(tv.hint):
-        res = W.block_scalar(tv, style, ci, nl, chomp, par, False)
+        res = W.block_scalar(tv, style, ci, nl, chomp, par, False, _largest(doc))
         if res is None:
             continue
         body, t = res
+        unbuilt = type(body) is W.Unbuilt
         header, brk, rest = body.partition(nl)
         body = header + tail + brk + rest
         if header.endswith("+"):
@@ -1005,6 +1060,8 @@ def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
             row_tag,
             str.__add__(tv, ""),
         )
+        if unbuilt:
+            raise doc.bounds.too_large()
         splice(doc, a, b, prefix + pr + body, r, r + doc.sz[r], rows, loc.anc, (en0, rows.en[0]))
         return True
     return False
@@ -1013,8 +1070,6 @@ def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
 def _block_over_collection(doc, loc, tv, slot_kind, ind_end, nl) -> str | None:
     """A literal block scalar for ``tv`` where a collection stood (None: it cannot be one)."""
     text = doc.text
-    if doc.sty[loc.row] in "fp" and _line_comment(text, doc.en[loc.row]).strip():
-        return None  # the comment after the brackets would end up in the scalar
     if slot_kind in ("map", "seq") and _line_comment(text, ind_end).strip():
         return None  # a comment on the key's line would end up in the scalar
     if slot_kind == "map":
@@ -1030,11 +1085,17 @@ def _block_over_collection(doc, loc, tv, slot_kind, ind_end, nl) -> str | None:
         ci = make_layout(doc, -1, [], None).step
     else:
         return None
-    res = W.block_scalar(tv, "|", ci, nl, None, par, False)
+    res = W.block_scalar(tv, "|", ci, nl, None, par, False, _largest(doc))
     if res is None or res[1] > 1 or swallows_from(text, doc.en[loc.row]) >= ci:
+        return None
+    end = node_extent(doc, loc.row, _slot_col(doc, loc, slot_kind, ind_end), True)
+    after = comes_after(text, end)
+    if after is not None and after >= ci:  # a comment that stays would be read as content
         return None
     if slot_kind == "root" and res[0][1:2].isdigit():
         return None  # an indentation indicator at the root reads differently; quote instead
+    if type(res[0]) is W.Unbuilt:
+        raise doc.bounds.too_large()
     return res[0]
 
 
@@ -1051,10 +1112,11 @@ def _block_for(doc, loc, r, tv, sty0, en0, en_ext, nl) -> str | None:
         ci = ipar + ind
     elif ci is None:
         ci = par + 2
-    res = W.block_scalar(tv, sty0, ci, nl, chomp, ipar, ind is not None)
+    res = W.block_scalar(tv, sty0, ci, nl, chomp, ipar, ind is not None, _largest(doc))
     if res is None or swallows_from(text, en_ext) >= ci:
         return None  # blank lines that follow would become part of the value
     body, t = res
+    unbuilt = type(body) is W.Unbuilt
     new_incl = body.split(nl, 1)[0].endswith("+")
     old_incl = en_ext > en0 and text[en_ext - 1] in "\r\n"
     if new_incl:
@@ -1064,6 +1126,8 @@ def _block_for(doc, loc, r, tv, sty0, en0, en_ext, nl) -> str | None:
         body += nl * extra
     elif old_incl:
         body += nl
+    if unbuilt:
+        raise doc.bounds.too_large()
     return body
 
 
@@ -1108,10 +1172,14 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
         a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
         full = prefix + pr + flow + suffix
         base = a + len(prefix) + len(pr)
+        if doc.bounds is not None:
+            doc.bounds.fits(flow, text[a:b])
         rows = snippet_rows(flow, 0, base)
         rows.ps[0] = a + len(prefix)
         rows.anc[0] = anchor
         rows.tag[0] = row_tag
+        if b > a and text[b - 1] in "\r\n":
+            full += doc_break(doc, b)  # as above: the old text ended with its line break
         splice(doc, a, b, full, r, r + doc.sz[r], rows, anc, (doc.en[r], rows.en[0]))
         return
     is_seq = isinstance(inner, (list, tuple))
@@ -1149,7 +1217,7 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
                 b += len(tail)
             head = (" " + pr.rstrip() if pr else "") + tail
             consumed = b > a and text[b - 1] in "\r\n"
-            block, fol = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0)
+            block, fol = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0, a)
             full = head + nl + block
             if consumed:
                 full += nl
@@ -1165,7 +1233,7 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
             if b == doc.en[r]:
                 b += len(_line_comment(text, b))
             consumed = b > a and text[b - 1] in "\r\n"
-            block, fol = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0)
+            block, fol = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0, a)
             if pr:
                 full = pr.rstrip() + nl + block
                 base = a + len(pr.rstrip()) + len(nl)
@@ -1186,13 +1254,13 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
         b = a + len(tail)
     elif later_line:
         tail = _line_comment(text, ind_end)
-        b = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end))
+        b = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end), True)
         if b == doc.en[r]:
             b += len(_line_comment(text, b))
     else:
         if k in (K_MAP, K_SEQ) and doc.sty[r] == "b":
             # A block collection that starts on the key's line takes its comments along.
-            b0 = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end))
+            b0 = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end), True)
             tail = ""
         else:
             b0 = scalar_extent(doc, r) if k == K_SCALAR else doc.en[r]
@@ -1201,15 +1269,18 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
     compact = slot_kind == "seq" and not pr and not tail.strip()
     consumed = b > a and text[b - 1] in "\r\n"
     if compact:
-        block, fb = new_block(doc, tv, indent, lay, True, b, 1 if consumed else 0)
-        full = " " + block
+        block, fb = new_block(doc, tv, indent, lay, True, b, 1 if consumed else 0, a)
         rows = snippet_rows(block, indent, a + 1, fb, nl)
+        full = " " + block
         rows.ps[0] = rows.st[0]
     else:
-        block, fb = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0)
+        block, fb = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0, a)
         head = (" " + pr.rstrip() if pr else "") + tail
-        full = head + nl + block
+        # A value placed deep renders to far more text than it holds: keep few copies of it,
+        # so it is read back before the new text is put together, and then let go.
         rows = snippet_rows(block, 0, a + len(head) + len(nl), fb, nl)
+        full = head + nl + block
+        del block
         rows.ps[0] = a + 1 if pr else rows.st[0]
     rows.anc[0] = anchor
     rows.tag[0] = row_tag
@@ -1358,6 +1429,8 @@ def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, 
         item = ktxt + ": " + W.flow_text(value, hint)
     else:
         item = W.flow_text(value, hint)
+    if doc.bounds is not None:
+        doc.bounds.fits(item, "")
     n = doc.sz[p]
     if is_map:
         ents = members(doc, p)
@@ -1509,7 +1582,7 @@ def remove_node(doc: Doc, loc: Loc) -> None:
             s0 = entry_start(doc, lo) if is_map else doc.st[p]
             lead = leading_comments_start(doc, line_start(text, s0), kcol, False)
             lead_end = line_start(text, s0) if only_blanks_before(text, s0) else lead
-        replace_value(doc, pl, empty)
+        replace_value(doc, pl, empty, keep_tag=doc.tag[p] is not None)
         if kcol is not None:
             _drop_entry_comments(doc, p, anc[:-1], kcol, lead, lead_end)
         return

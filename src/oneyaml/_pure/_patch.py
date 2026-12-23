@@ -8,10 +8,9 @@ pointer of an operation is read here (RFC 6901); the edits themselves are in ``_
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
-from .._errors import PatchError
-from .._limits import _NONE
 from .._types import Tagged
 from . import _edit as E
 from . import _tree as T
@@ -130,11 +129,10 @@ class Patcher:
         self.doc = doc
         self.limits = limits
         self.copied = 0
-        _d, nf, nfl, bf, bfl, input_size, *_ = limits._native
+        _d, nf, nfl, bf, bfl, *_ = limits._native
         self.copy_budget = max(bf * len(doc.text), bfl)
         self.copied_nodes = 0
         self.node_budget = max(nf * len(doc.kind), nfl)
-        self.size_cap = None if input_size >= _NONE else input_size
 
     # ---- reading -------------------------------------------------------------------------
 
@@ -310,12 +308,20 @@ def check_op(i: int, op: Any) -> tuple[str, dict]:
     return name, op
 
 
-def apply_patch(doc: Doc, ops: list[dict], limits: Any) -> bool:
-    """Apply ``ops`` to ``doc``; on any failure the document is as it was and ``PatchError``
-    names the operation. True when an operation other than ``test`` ran."""
+def apply_patch(
+    doc: Doc,
+    ops: list[dict],
+    limits: Any,
+    bounds: Any = None,
+    settle: Callable[[], None] | None = None,
+) -> bool:
+    """Apply ``ops`` to ``doc``; on any failure the document is as it was and the refusal
+    names the operation. True when an operation other than ``test`` ran. ``settle`` is run
+    after each operation that changes the document, to leave it as that operation alone would."""
     snap = Snapshot(doc)
     p = Patcher(doc, limits)
     i = 0
+    doc.bounds = bounds
     try:
         for i, op in enumerate(ops):
             name, op = check_op(i, op)
@@ -332,23 +338,26 @@ def apply_patch(doc: Doc, ops: list[dict], limits: Any) -> bool:
                 p.copy(parse_pointer(op["from"]), toks)
             else:
                 p.move(parse_pointer(op["from"]), toks)
-        if p.size_cap is not None and len(doc.text.encode("utf-8", "surrogatepass")) > p.size_cap:
-            raise E.refuse("limit", "the result is over the input size limit")
+            if settle is not None and name != "test":
+                settle()
     except BaseException as exc:
         snap.restore()
-        if isinstance(exc, PatchError) and exc.index is None:
+        if isinstance(exc, E.Refusal) and exc.index is None:
             exc.index = i
         raise
+    finally:
+        doc.bounds = None
     return any(isinstance(op, dict) and op.get("op") != "test" for op in ops)
 
 
-def apply_merge(doc: Doc, patch: Any, limits: Any) -> None:
+def apply_merge(doc: Doc, patch: Any, limits: Any, bounds: Any = None) -> None:
     snap = Snapshot(doc)
     p = Patcher(doc, limits)
+    doc.bounds = bounds
     try:
         p.merge(patch)
-        if p.size_cap is not None and len(doc.text.encode("utf-8", "surrogatepass")) > p.size_cap:
-            raise E.refuse("limit", "the result is over the input size limit")
     except BaseException:
         snap.restore()
         raise
+    finally:
+        doc.bounds = None

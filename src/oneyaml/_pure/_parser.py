@@ -330,12 +330,11 @@ def _line_end(s: str, k: int) -> int:
 
 
 _BOM_LINE = re.compile(r"(?:---|\.\.\.)(?=[ \t\r\n]|$)|[ \t]*(?:#[^\r\n]*)?(?=[\r\n]|$)").match
-_BOM_BEFORE_MARKER = re.compile(
-    r"\ufeff+[ \t]*(?:#[^\r\n]*)?(?:\r\n|\r|\n)"
-    r"(?:\ufeff*[ \t]*(?:#[^\r\n]*)?(?:\r\n|\r|\n))*"
-    r"\ufeff*(?:---|\.\.\.)(?=[ \t\r\n]|\Z)"
-).match
 _BREAK = re.compile(r"\r\n|\r|\n")
+# Blank and comment lines, marks included, up to whatever comes after them.
+_PREFIX_LINES = re.compile(
+    r"(?:\ufeff*[ \t]*(?:#[^\r\n]*)?(?:\r\n|\r|\n))*\ufeff*[ \t]*(?:#[^\r\n]*)?"
+).match
 _PREFIX_LINE = re.compile(r"\ufeff*[ \t]*(?:#[^\r\n]*)?$").match
 _END_LINE = re.compile(r"\.\.\.(?:[ \t]+#[^\r\n]*|[ \t]*)$").match
 _PROPS_SEQ = re.compile(
@@ -1031,7 +1030,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
         same_ok = False
         mk = False
         plain_open = False
-        ended = False  # the document ended at a marker
+        ended = False  # the document ended before the text did
         while True:
             m = skip(s, i)
             j = m.end()
@@ -1057,14 +1056,15 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                     if _marker_at(s, k):
                         j = k
                         c = s[j]
-                    elif not need and not kinds and _BOM_LINE(s, k):
-                        i = _line_end(s, j)  # a comment line in the prefix of the next document
-                        continue
-                    elif not need and _BOM_BEFORE_MARKER(s, j):
-                        # The prefix of the next document may open with a mark even when the
-                        # document before it was never closed with a marker of its own.
-                        i = _line_end(s, j)
-                        continue
+                    elif _BOM_LINE(s, k):
+                        # A blank or comment line that starts with a mark belongs to the stream,
+                        # not to this document, even one no marker has closed: the document is
+                        # complete, and only such lines and markers may follow.
+                        q = _PREFIX_LINES(s, j).end()
+                        if q < n and not (s[q - 1] in "\r\n\ufeff" and _marker_at(s, q)):
+                            raise fail(q, "only a document marker may follow this line")
+                        ended = True
+                        break
                     else:
                         raise fail(j, "a byte order mark cannot appear here")
                 if (c == "-" or c == ".") and _marker_at(s, j):
@@ -1126,7 +1126,7 @@ def _parse(s: str, ev: list[tuple], max_depth: int, truncated: bool) -> None:  #
                             props_nl = True
                             if (
                                 j >= n
-                                or (col == 0 and _marker_at(s, j))
+                                or (col == 0 and (s[j] == "\ufeff" or _marker_at(s, j)))
                                 or (
                                     col <= pi
                                     and not (

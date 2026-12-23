@@ -45,6 +45,12 @@ class Limits:
         scalar_size: bytes in one scalar value.
         documents: documents in a stream.
         int_digits: decimal digits of an integer read from text (CPython's own default).
+        key_collisions: how many occupied slots Python's hash table may pass for a key, on
+            average, while a mapping or set is built. It applies to mappings with more than 256
+            keys that are not all strings, the average taken over at least 1,024 keys. Numbers
+            hash the same in every process, so keys chosen to collide can make a load take
+            hours; ordinary keys pass a handful of slots, and the worst regular patterns (ids in
+            high bits) under 100. Off by default; :meth:`untrusted` sets 128.
 
     Use :meth:`untrusted` for input you do not control and :meth:`none` to turn everything off.
     Compat modules never loosen these.
@@ -58,6 +64,7 @@ class Limits:
         "documents",
         "input_size",
         "int_digits",
+        "key_collisions",
         "scalar_size",
     )
 
@@ -68,6 +75,7 @@ class Limits:
     scalar_size: int | None
     documents: int | None
     int_digits: int | None
+    key_collisions: int | None
     _native: tuple[int, ...]
 
     def __init__(
@@ -79,6 +87,7 @@ class Limits:
         scalar_size: int | None = None,
         documents: int | None = None,
         int_digits: int | None = 4300,
+        key_collisions: int | None = None,
     ) -> None:
         for name, value in (
             ("depth", depth),
@@ -86,6 +95,7 @@ class Limits:
             ("scalar_size", scalar_size),
             ("documents", documents),
             ("int_digits", int_digits),
+            ("key_collisions", key_collisions),
         ):
             _check(name, value)
         for name, budget in (("alias_nodes", alias_nodes), ("alias_bytes", alias_bytes)):
@@ -99,6 +109,7 @@ class Limits:
             "scalar_size": scalar_size,
             "documents": documents,
             "int_digits": int_digits,
+            "key_collisions": key_collisions,
         }
         for name, field in values.items():
             object.__setattr__(self, name, field)
@@ -135,12 +146,13 @@ class Limits:
             input_size=64 * _MIB,
             scalar_size=16 * _MIB,
             documents=10_000,
+            key_collisions=128,
         )
 
     @classmethod
     def none(cls) -> Limits:
         """No limits at all. Only for input you trust completely."""
-        return cls(None, None, None, None, None, None, None)
+        return cls(None, None, None, None, None, None, None, None)
 
     def replace(
         self,
@@ -152,6 +164,7 @@ class Limits:
         scalar_size: int | None = _KEEP,
         documents: int | None = _KEEP,
         int_digits: int | None = _KEEP,
+        key_collisions: int | None = _KEEP,
     ) -> Limits:
         """A copy with the fields you name changed; the others keep their values."""
         changes = {
@@ -162,6 +175,7 @@ class Limits:
             "scalar_size": scalar_size,
             "documents": documents,
             "int_digits": int_digits,
+            "key_collisions": key_collisions,
         }
         fields = {name: getattr(self, name) for name in self._FIELDS}
         fields.update({k: v for k, v in changes.items() if v is not _KEEP})
@@ -175,6 +189,7 @@ class Limits:
         "scalar_size",
         "documents",
         "int_digits",
+        "key_collisions",
     )
 
     def __setattr__(self, name, value):
@@ -186,10 +201,10 @@ class Limits:
     def __eq__(self, other):
         if not isinstance(other, Limits):
             return NotImplemented
-        return self._native == other._native
+        return self._native == other._native and self.key_collisions == other.key_collisions
 
     def __hash__(self):
-        return hash(self._native)
+        return hash((self._native, self.key_collisions))
 
     def __repr__(self):
         fields = ", ".join(f"{n}={getattr(self, n)!r}" for n in self._FIELDS)

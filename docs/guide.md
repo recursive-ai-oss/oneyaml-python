@@ -314,8 +314,8 @@ print(oneyaml.loads("a: [1, 2]\n", limits=strict))
 ```
 
 ```text
-Limits(depth=10000, alias_nodes=(10, 1000000), alias_bytes=(10, 67108864), input_size=None, scalar_size=None, documents=None, int_digits=4300)
-Limits(depth=1000, alias_nodes=(2, 100000), alias_bytes=(2, 8388608), input_size=67108864, scalar_size=16777216, documents=10000, int_digits=4300)
+Limits(depth=10000, alias_nodes=(10, 1000000), alias_bytes=(10, 67108864), input_size=None, scalar_size=None, documents=None, int_digits=4300, key_collisions=None)
+Limits(depth=1000, alias_nodes=(2, 100000), alias_bytes=(2, 8388608), input_size=67108864, scalar_size=16777216, documents=10000, int_digits=4300, key_collisions=128)
 {'a': [1, 2]}
 ```
 
@@ -328,11 +328,26 @@ Limits(depth=1000, alias_nodes=(2, 100000), alias_bytes=(2, 8388608), input_size
 | `scalar_size` | bytes in one scalar |
 | `documents` | documents in a stream |
 | `int_digits` | decimal digits of an integer (CPython's own default) |
+| `key_collisions` | keys that collide in Python's hash table, off by default and 128 in `untrusted()`; see below |
 
 `loads`, `loads_all`, `load`, `load_all` and `parse` take `limits=`. An alias shares its object
 with its anchor but is charged for what a copy would hold, so the alias budgets bound the data
 however it is shared. The compat modules never loosen these limits. [SECURITY.md](../SECURITY.md)
 says what the library promises and how to report a problem.
+
+Edits of a document are held to the limits it was parsed with. An edit whose result would nest
+deeper than `depth`, hold a scalar or tag over `scalar_size`, or grow the stream past `input_size`
+(counted as UTF-8, a byte order mark included) raises `LimitError`, a patch `PatchError`, and
+the document is unchanged. Block-style text too large for `input_size` is not rendered in full first; a flow collection or quoted
+scalar is written out before it is refused.
+
+Strings hash differently in every process, but numbers and collections of numbers do not, so a
+small document can hold keys chosen to collide, which make building its `dict` or `set` take
+quadratic time. `key_collisions` is the number of occupied slots Python's hash table may pass for
+a key, on average, taken over at least 1,024 keys; mappings with no more than 256 keys that are
+not strings are not checked. Ordinary keys pass a handful of slots, regular ones such as ids held
+in the high bits under 100. The check follows CPython's tables: on PyPy it bounds the same inputs,
+not PyPy's own probing.
 
 ## Documents and edits
 

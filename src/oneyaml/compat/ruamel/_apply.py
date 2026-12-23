@@ -14,9 +14,9 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
-from ..._document import _comment_text, _prepared, _through_pure, _write
+from ..._document import _PURE_KEYS, _comment_text, _prepared, _through_pure, _write
 from ..._errors import YAMLError, make_error
 from ..._types import FrozenMapping
 from ._emit import style_wrapper, to_plain
@@ -290,6 +290,9 @@ def _check_path(path: list) -> None:
             )
 
 
+_NO_ENTRY = object()
+
+
 def edit_document(core: Any, d: int, cur: Any, orig: Any) -> int:
     """Apply the plan to document ``d``; returns the number of edits.
 
@@ -300,24 +303,32 @@ def edit_document(core: Any, d: int, cur: Any, orig: Any) -> int:
         return core.h.info(d, path)[0]
 
     ops = plan(cur, orig, style_of)
-    with core.lock:
-        for op in ops:
-            kind, path = op[0], op[1]
-            _check_path(path)
-            if kind == "remove":
+    # The document is this dump's alone; the lock only keeps ``lc`` from reading it in the
+    # middle of an edit. It is taken for one edit at a time: reading a value of the caller's may
+    # run any code, which can wait for a thread that wants the lock.
+    for op in ops:
+        kind, path = op[0], op[1]
+        _check_path(path)
+        if kind == "remove":
+            with core.lock:
                 core.h.remove(d, path)
-                continue
-            value = _prepared(core, to_plain(op[-1], styled=True), pure=kind == "insert_entry")
-            if kind == "insert_entry":
-                _check_path([op[3]])
-                args = (op[2], op[3], value)
-            else:
-                args = (*op[2:-1], value)
+            continue
+        pure = kind == "insert_entry" and isinstance(op[3], _PURE_KEYS)
+        value = _prepared(core, to_plain(op[-1], styled=True), pure=pure)
+        if kind == "insert_entry":
+            _check_path([op[3]])
+            args = (op[2], op[3], value)
+        else:
+            args = (*op[2:-1], value)
 
-            def edit(h: Any, kind: str = kind, path: list = path, args: tuple = args) -> None:
-                getattr(h, kind)(d, path, *args)
+        def edit(
+            h: Any, since: int | None, kind: str = kind, path: list = path, args: tuple = args
+        ) -> bool:
+            getattr(h, kind)(d, path, *args)
+            return True
 
-            _write(core, kind, value, edit)
+        with core.lock:
+            _write(core, value, edit, pure=pure)
     return len(ops)
 
 
@@ -334,7 +345,7 @@ def write_comments(core: Any, d: int, root: Any) -> int:
         seen.add(id(node))
         x = node._x if isinstance(node, (CommentedMap, CommentedSeq)) else None
         if x is not None and x.pending():
-            pending.append((node, path, x))
+            pending.append(_read_comments(node, path, x))
         if isinstance(node, dict):
             inner: Any = [(v, k) for k, v in node.items()]
         else:
@@ -346,7 +357,7 @@ def write_comments(core: Any, d: int, root: Any) -> int:
         return 0
     # One pass of the editor that writes comments for all of them.
     with core.lock:
-        return _through_pure(core, lambda h: sum(_write_node(h, d, *p) for p in pending))
+        return _through_pure(core, lambda h: sum(_write_node(h, d, p) for p in pending))
 
 
 def _lines(comments: list) -> list[str]:
@@ -355,10 +366,43 @@ def _lines(comments: list) -> list[str]:
     return [_comment_text(line.strip(), "a comment") for line in comments if line.strip()]
 
 
-def _write_node(h: Any, d: int, node: Any, path: list, x: Any) -> int:
+class _Comments(NamedTuple):
+    """The comments to write on one container, and what placing them needs to know of it."""
+
+    path: list
+    is_map: bool
+    keys: list
+    start: list[str]
+    before: list[tuple[int, list[str]]]  # entry index, lines
+    # entry index, first key of a non-empty collection value, the key as an error names it, lines
+    after: list[tuple[int, Any, str, list[str]]]
+    eol: list[tuple[int, str]]
+
+
+def _read_comments(node: Any, path: list, x: Any) -> _Comments:
+    """Read all that is needed of the tree. Its containers and keys may be subclasses whose
+    methods run any code, so this happens before the document lock is taken."""
     is_map = isinstance(node, dict)
     keys = list(node) if is_map else list(range(len(node)))
     where = {k: i for i, k in enumerate(keys)}
+    before = [(where[key], _lines(lines)) for key, lines in x.before.items() if key in where]
+    after = []
+    for key, lines in x.after.items():
+        if key not in where:
+            continue
+        i = where[key]
+        value = node[keys[i]]
+        first: Any = _NO_ENTRY
+        if isinstance(value, (dict, list)) and value:
+            first = next(iter(value)) if isinstance(value, dict) else "0"
+        label = repr(key) if i + 1 == len(keys) else ""
+        after.append((i, first, label, _lines(lines)))
+    eol = [(where[k], _comment_text(t, "a comment")) for k, t in x.eol.items() if k in where]
+    return _Comments(path, is_map, keys, _lines(x.start), before, after, eol)
+
+
+def _write_node(h: Any, d: int, comments: _Comments) -> int:
+    path, is_map, keys, start, before, after, eol = comments
 
     def entry(i: int) -> list:
         return [*path, keys[i] if is_map else str(i)]
@@ -369,27 +413,20 @@ def _write_node(h: Any, d: int, node: Any, path: list, x: Any) -> int:
     def place(i: int) -> tuple[list, list]:
         return above.setdefault(i, ([], []))
 
-    for key, lines in x.before.items():
-        if key in where:
-            place(where[key])[1].extend(_lines(lines))
+    for i, lines in before:
+        place(i)[1].extend(lines)
     nested: list[tuple[list, list]] = []  # above the first entry of a collection value
-    for key, lines in x.after.items():
-        if key not in where:
-            continue
-        i = where[key]
-        value = node[keys[i]]
-        if isinstance(value, (dict, list)) and value and _block(h, d, entry(i)):
-            first = next(iter(value)) if isinstance(value, dict) else "0"
-            nested.append(([*entry(i), first], _lines(lines)))
+    for i, first_key, label, lines in after:
+        if first_key is not _NO_ENTRY and _block(h, d, entry(i)):
+            nested.append(([*entry(i), first_key], lines))
         elif i + 1 < len(keys):
-            place(i + 1)[0].extend(_lines(lines))
+            place(i + 1)[0].extend(lines)
         else:
             raise YAMLError(
-                f"there is no line after the entry {key!r} to write a comment on",
+                f"there is no line after the entry {label} to write a comment on",
                 category="other",
             )
     count = 0
-    start = _lines(x.start)
     if start and keys:
         head = place(0)
         head[0][:0] = start
@@ -414,10 +451,9 @@ def _write_node(h: Any, d: int, node: Any, path: list, x: Any) -> int:
         kept = [] if old is None else _lines(old.split("\n"))
         _set(h, d, target, "above", lines + kept)
         count += 1
-    for key, text in x.eol.items():
-        if key in where:
-            _set(h, d, entry(where[key]), "eol", _comment_text(text, "a comment"))
-            count += 1
+    for i, text in eol:
+        _set(h, d, entry(i), "eol", text)
+        count += 1
     return count
 
 

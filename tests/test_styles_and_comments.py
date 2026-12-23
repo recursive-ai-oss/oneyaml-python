@@ -61,8 +61,8 @@ SET = [
     ("a: 1\nb: 2\n", Literal("bell\a"), 'a: "bell\\a"\nb: 2\n'),
     ("{a: 1}\n", Literal("x\ny"), '{a: "x\\ny"}\n'),
     ("a: 1\n  # deeper\nb: 2\n", Literal("x"), 'a: "x"\n  # deeper\nb: 2\n'),
-    # folding cannot keep a leading space, a literal block can
-    ("a: 1\n", Folded(" x\ny\n"), "a: |2\n   x\n  y\n"),
+    # folding keeps a line that begins with a space as it is
+    ("a: 1\n", Folded(" x\ny\n"), "a: >2\n   x\n  y\n"),
     # collections
     ("a: 1\nb: 2\n", Flow([1, {"k": Literal("q\n")}]), 'a: [1, {k: "q\\n"}]\nb: 2\n'),
     ("a: [1]\nb: 2\n", Block([1, 2]), "a:\n  - 1\n  - 2\nb: 2\n"),

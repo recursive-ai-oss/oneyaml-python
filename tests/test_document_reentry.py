@@ -7,11 +7,12 @@ depends on when the collector runs or on how threads are scheduled.
 
 import io
 import threading
+from collections.abc import Mapping
 
 import pytest
 
 import oneyaml
-from oneyaml import Flow, LimitError, Limits, Literal, PatchError, YAMLError, _errors
+from oneyaml import LimitError, Limits, Literal, PatchError, YAMLError, _errors
 from oneyaml._document import StaleViewError
 from oneyaml._pure import _handle as pure_handle
 from oneyaml.compat import ruamel
@@ -76,16 +77,21 @@ ROUTED = {
         lambda doc: doc.set_comment("a", eol="c"),
         "a: 1 # c\nb: [1]\nadded: 1\n",
     ),
-    "entry": ("insert_entry", lambda doc: doc.insert(0, "z", 0), "z: 0\na: 1\nb: [1]\nadded: 1\n"),
+    "entry under a collection key": (
+        "insert_entry",
+        lambda doc: doc.insert(0, (1,), 0),
+        "? [1]\n: 0\na: 1\nb: [1]\nadded: 1\n",
+    ),
+    # styles on a value under a key that no path names go through the pure editor
     "hinted set": (
         "set",
-        lambda doc: doc.__setitem__("a", Literal("x")),
-        "a: |-\n  x\nb: [1]\nadded: 1\n",
+        lambda doc: doc.__setitem__("a", {(1,): Literal("x")}),
+        "a:\n  ? [1]\n  : |-\n    x\nb: [1]\nadded: 1\n",
     ),
     "hinted append": (
         "insert",
-        lambda doc: doc["b"].append(Flow([2])),
-        "a: 1\nb: [1, [2]]\nadded: 1\n",
+        lambda doc: doc["b"].append({1.5: Literal("x"), "1.5": 2}),
+        "a: 1\nb: [1, {1.5: \"x\", '1.5': 2}]\nadded: 1\n",
     ),
 }
 
@@ -155,9 +161,9 @@ def test_limits_still_hold_after_a_comment_write(api, native_only, limit):
 @pytest.mark.parametrize(
     ("limits", "edit"),
     [
-        (Limits(depth=4), lambda doc: doc["a"]["b"].__setitem__("c", Flow([[1]]))),
+        (Limits(depth=4), lambda doc: doc["a"]["b"].insert(0, (1,), [[1]])),
         (Limits(input_size=60), lambda doc: doc.set_comment("x", eol="word " * 12)),
-        (Limits(scalar_size=10), lambda doc: doc.__setitem__("x", Literal("w" * 50))),
+        (Limits(scalar_size=10), lambda doc: doc.insert(0, (1,), "w" * 50)),
     ],
     ids=["depth", "input", "scalar"],
 )
@@ -183,10 +189,7 @@ REFUSED = {
 
 
 @pytest.mark.parametrize("case", REFUSED)
-def test_the_document_can_be_edited_while_a_refusal_is_raised(api, monkeypatch, request, case):
-    if api.name == "pure" and case in ("remove an anchor in use", "patch"):
-        reason = "the pure editor raises before it rolls back, which drops the edit made meanwhile"
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+def test_the_document_can_be_edited_while_a_refusal_is_raised(api, monkeypatch, case):
     doc = oneyaml.parse(ALIASED)
     state = during(monkeypatch, _errors.YAMLError, "__init__", lambda: doc.__setitem__("added", 1))
     with pytest.raises(PatchError if case == "patch" else YAMLError):
@@ -214,14 +217,13 @@ READS = {
 
 
 @pytest.mark.parametrize("case", READS)
-def test_a_view_is_no_newer_than_what_was_read(api, case):
+def test_a_read_overtaken_by_an_edit_is_made_again(api, case):
     name, read = READS[case]
     doc = oneyaml.parse("- {a: 1}\n- {a: 2}\n")
     Handle(doc, name, lambda: doc.__delitem__(0))
     view = read(doc)
     assert str(doc) == "- {a: 2}\n"
-    with pytest.raises(StaleViewError):
-        view.to_python()
+    assert view.to_python() == {"a": 2}
 
 
 # ---- positions of a loaded tree ----------------------------------------------------------------
@@ -306,3 +308,117 @@ def test_two_dumps_of_one_tree_never_see_each_others_edits(api, monkeypatch):
         first_is_done.set()
         second.join()
     assert out == {"first": "a: 10\nb: 20\n", "second": "a: 10\nb: 20\n"}
+
+
+# ---- dumps of a tree loaded by the ruamel module -------------------------------------------------
+
+
+class Read(Mapping):
+    """``{"k": 7}``, running ``hook(n)`` the ``n``-th time it is iterated."""
+
+    def __init__(self, hook):
+        self.hook = hook
+        self.reads = 0
+
+    def __len__(self):
+        return 1
+
+    def __getitem__(self, key):
+        return 7
+
+    def __iter__(self):
+        self.reads += 1
+        self.hook(self.reads)
+        return iter(["k"])
+
+
+def dumped(tree):
+    out = io.StringIO()
+    ruamel.YAML().dump(tree, out)
+    return out.getvalue()
+
+
+class Probe:
+    """Each call looks from another thread: is the lock of the loaded document free, and if it
+    is, what position does ``lc`` give there? Nothing is waited for that could be held."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self.seen = []
+
+    def __call__(self, *_):
+        lock = self.tree._src.doc._core.lock
+
+        def look():
+            if not lock.acquire(blocking=False):
+                self.seen.append("held")
+                return
+            lock.release()
+            self.seen.append(self.tree.lc.key("b"))
+
+        thread = threading.Thread(target=look)
+        thread.start()
+        thread.join()
+
+
+def test_a_dump_reads_a_value_without_the_document_lock(api):
+    # A value may be lazy and wait for a thread that asks the tree for a position.
+    tree = ruamel.YAML().load("a: 1\nb: 2\n")
+    probe = Probe(tree)
+    tree["m"] = Read(probe)
+    assert dumped(tree) == "a: 1\nb: 2\nm:\n  k: 7\n"
+    assert probe.seen and set(probe.seen) == {(1, 0)}
+
+
+def test_writing_comments_reads_the_tree_without_the_document_lock(api):
+    tree = ruamel.YAML().load("a: 1\nb: 2\n")
+    probe = Probe(tree)
+
+    class Watched(dict):
+        def __len__(self):
+            probe()
+            return super().__len__()
+
+        def __iter__(self):
+            probe()
+            return super().__iter__()
+
+    tree["m"] = Watched(k=7)
+    tree.yaml_set_comment_before_after_key("m", after="inside")
+    assert dumped(tree) == "a: 1\nb: 2\nm:\n  # inside\n  k: 7\n"
+    assert probe.seen and set(probe.seen) == {(1, 0)}
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+@pytest.mark.parametrize("at", [1, 2])
+def test_a_dump_that_fails_inside_a_dump_of_the_same_tree(api, at, fail_at):
+    # The outer dump reads ``m`` then ``n``; at read ``at`` it dumps the same tree again, and
+    # that dump fails at its own read ``fail_at``: at the second one, part of it is written.
+    tree = ruamel.YAML().load("a: 1\nb: 2  # keep\nc: 3\n")
+    want = "a: 5\nb: 2  # keep\nc: 3\nm:\n  k: 7\nn:\n  k: 7\n"
+    reads = [0]
+    inner = []
+    failed = []
+
+    def hook(_):
+        if inner:
+            inner[0] += 1
+            if inner[0] == fail_at:
+                raise KeyError("inner")
+            return
+        reads[0] += 1
+        if reads[0] == at:
+            inner.append(0)
+            try:
+                dumped(tree)
+            except KeyError:
+                failed.append(True)
+            inner.clear()
+
+    tree["a"] = 5
+    tree["m"] = Read(hook)
+    tree["n"] = Read(hook)
+    assert dumped(tree) == want
+    assert failed == [True]
+    assert dumped(tree) == want
+    assert dumped(tree) == want

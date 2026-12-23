@@ -14,11 +14,14 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Callable
+from threading import get_ident
 from typing import Any
 
 from .._errors import PatchError, YAMLError, make_error
 from .._limits import _NONE
+from .._styles import styled
 from .._types import FrozenMapping, Tagged
+from . import _bounds as B
 from . import _comments as C
 from . import _construct, _prepare
 from . import _edit as E
@@ -40,15 +43,33 @@ def _tokens(path: Any) -> list:
     if isinstance(path, (str, bytes, bytearray)) or not hasattr(path, "__iter__"):
         raise TypeError(f"a path is a list of tokens, not {type(path).__name__}")
     out = list(path)
-    for t in out:
+    for i, t in enumerate(out):
         if not isinstance(t, _TOKEN_TYPES):
             raise TypeError("a path token is a str, int, float, bool, None, tuple or FrozenMapping")
-        if type(t) is not str and isinstance(t, str):
-            out[out.index(t)] = str(t)  # a str subclass is its text
+        # A subclass is read by its base value, without running any method of the caller's.
+        if isinstance(t, str):
+            out[i] = str.__str__(t)
+        elif isinstance(t, int) and type(t) is not bool:
+            out[i] = int.__add__(t, 0)
+        elif isinstance(t, float):
+            out[i] = float.__mul__(t, 1.0)
     return out
 
 
-def _fail(exc: PatchError) -> Exception:
+def _in_use() -> YAMLError:
+    return make_error(
+        "the document is already in use by this thread (a call made from code that runs while "
+        "the document is being edited)",
+        "other",
+    )
+
+
+def _refused(exc: E.Refusal) -> PatchError:
+    """The error of a patch or pointer call."""
+    return PatchError(exc.message, category=exc.category, index=exc.index)
+
+
+def _fail(exc: E.Refusal) -> Exception:
     """An edit error of a view call: the plain library error with the edit's category."""
     return make_error(exc.message, exc.category or "other")
 
@@ -56,11 +77,16 @@ def _fail(exc: PatchError) -> Exception:
 class Handle:
     """A lossless stream. Documents are addressed by index, nodes by a list of tokens."""
 
-    __slots__ = ("_lines", "_p", "_version")
+    __slots__ = ("_busy", "_edits", "_lines", "_p", "stamp")
 
     def __init__(self, parsed: Parsed) -> None:
         self._p = parsed
-        self._version = 0
+        self.stamp = [0]  # the version, see ``version``
+        # The thread whose edit is changing the rows and text, 0 for none. Code that runs
+        # meanwhile on this thread (a finalizer, a key's ``__eq__``) is refused: it would see
+        # half an edit, and what it wrote would be lost if the edit were rolled back.
+        self._busy = 0
+        self._edits = 0
         # The stream's text and where its lines start, kept while the documents' text is.
         self._lines: tuple[list[str], str, list[int]] | None = None
 
@@ -72,17 +98,27 @@ class Handle:
 
     def version(self) -> int:
         """Bumps on every edit that can move or replace a collection."""
-        return self._version
+        return self.stamp[0]
+
+    def _moved(self, since: int | None) -> bool:
+        """Whether the version has moved past ``since``, the one a caller saw. A call that
+        edits then does nothing and returns None."""
+        return since is not None and since != self.stamp[0]
 
     def count(self) -> int:
         return len(self._p.docs)
 
     def emit(self) -> bytes:
+        self._free()
         p = self._p
         text = "".join([d.text for d in p.docs]) if p.docs else p.tail
         return p.bom + text.encode(p.codec, "surrogatepass")
 
     # ---- reads --------------------------------------------------------------------------
+
+    def _free(self) -> None:
+        if self._busy == get_ident():
+            raise _in_use()
 
     def _doc(self, d: Any) -> Doc:
         if not isinstance(d, int) or isinstance(d, bool):
@@ -105,20 +141,23 @@ class Handle:
             raise make_error(
                 "the path goes through an alias; edit the anchored node instead", "refused-alias"
             ) from None
-        except PatchError as exc:
+        except E.Refusal as exc:
             raise _fail(exc) from None
 
     def kind(self, d: int, path: Any) -> str:
+        self._free()
         doc, loc = self._find(d, path)
         return KIND_NAMES[doc.kind[T.follow(doc, loc.row)]]
 
     def value(self, d: int, path: Any) -> Any:
+        self._free()
         doc, loc = self._find(d, path)
         return T.value_of(doc, loc.row, self._p.limits)
 
     def read(self, d: int, path: Any) -> tuple[str, Any]:
         """``(kind, value)``: the value of a scalar, ``None`` for a collection (a view reads it
         by path). One walk where ``kind`` and ``value`` would make two."""
+        self._free()
         doc, loc = self._find(d, path)
         k = doc.kind[T.follow(doc, loc.row)]
         if k in (K_MAP, K_SEQ):
@@ -126,6 +165,7 @@ class Handle:
         return KIND_NAMES[k], T.value_of(doc, loc.row, self._p.limits)
 
     def length(self, d: int, path: Any) -> int:
+        self._free()
         doc, loc = self._find(d, path)
         r = T.follow(doc, loc.row)
         if doc.kind[r] in (K_MAP, K_SEQ):
@@ -134,6 +174,7 @@ class Handle:
 
     def keys(self, d: int, path: Any) -> list:
         """The keys of a mapping as Python values (collection keys frozen), in document order."""
+        self._free()
         doc, loc = self._find(d, path)
         r = T.follow(doc, loc.row)
         if doc.kind[r] != K_MAP:
@@ -151,6 +192,7 @@ class Handle:
 
     def info(self, d: int, path: Any) -> tuple:
         """``(style, tag, anchor, comment, line, column)`` of the node itself."""
+        self._free()
         doc, loc = self._find(d, path)
         r = loc.row
         k = doc.kind[r]
@@ -171,6 +213,7 @@ class Handle:
     def locate(self, d: int, path: Any) -> tuple[int, int, int, int, str | None]:
         """``(line, column, end_line, end_column, comment)`` of the node: 1-based, the end just
         after its last character. A negative integer counts a sequence from its end."""
+        self._free()
         doc, loc = self._find(d, path, True, True)
         r = loc.row
         start = doc.ps[r] if doc.kind[r] != K_ALIAS else doc.st[r]
@@ -189,19 +232,21 @@ class Handle:
     def _edit(self, doc: Doc, work: Any) -> bool:
         """Run ``work`` on the document's rows; a failure leaves them as they were."""
         snap = P.Snapshot(doc)
+        doc.bounds = B.Bounds.of(self._p)
         try:
-            return work()
+            done = work()
+            self._seal(doc)
+            return done
         except E.ThroughAlias:
             snap.restore()
-            raise make_error(
-                "the path goes through an alias; edit the anchored node instead", "refused-alias"
+            raise E.refuse(
+                "refused-alias", "the path goes through an alias; edit the anchored node instead"
             ) from None
-        except PatchError as exc:
-            snap.restore()
-            raise _fail(exc) from None
         except BaseException:
             snap.restore()
             raise
+        finally:
+            doc.bounds = None
 
     def prepare(self, value: Any) -> Prepared:
         """Convert a value ahead of an edit, so the caller can do it outside any lock."""
@@ -209,12 +254,16 @@ class Handle:
             return value
         return _prepare.prepare(value, self._p.limits)
 
-    def set(self, d: int, path: Any, value: Any) -> bool:
+    def set(self, d: int, path: Any, value: Any, since: int | None = None) -> bool | None:
         """Make the node at ``path`` hold ``value`` (a missing mapping key is added). True when
         the edit could move or replace a collection (the version moved)."""
+        self._free()  # before anything reads rows an edit may have half changed
         toks = _tokens(path)
-        doc = self._doc(d)
         prepared = self.prepare(value)
+        seen = self._edits
+        if self._moved(since):
+            return None
+        doc = self._doc(d)
 
         def work(value: Any) -> bool:
             coll = W.is_collection(value.value if isinstance(value, Tagged) else value)
@@ -250,32 +299,85 @@ class Handle:
 
         if not doc.kind:
             raise KeyError("the document is empty")
-        if self._write(doc, prepared, work):
-            self._version += 1
-            return True
-        return False
+        done = self._write(doc, prepared, work, since, seen)
+        return None if done is _MOVED else bool(done)
 
-    def _write(self, doc: Doc, prepared: Prepared, work: Callable[[Any], Any]) -> Any:
-        """Run the edit ``work(value)``. With style hints the result is read again, and hints
-        that would change what reads back are weakened: block scalars to double quotes, then
-        no hints at all."""
-        value = prepared.value
-        if not prepared.hinted:
-            return self._edit(doc, lambda: work(value))
-        for weaker in (None, False, True):
-            tried = value if weaker is None else restyle(value, weaker)
-            snap = P.Snapshot(doc)
-            done = self._edit(doc, lambda tried=tried: work(tried))
-            fresh = _reread(doc.text)
-            if fresh is not None and C.same_data(doc, fresh):
+    def _write(
+        self,
+        doc: Doc,
+        prepared: Prepared | None,
+        work: Callable[[Any], Any],
+        since: int | None = None,
+        seen: int | None = None,
+    ) -> Any:
+        """Run the edit ``work(value)``, all or nothing; a true result is one that moved the
+        version on. ``seen`` is the count of edits from before the place was worked out: the
+        rows it names are gone after another. With style hints the result is read
+        again, and hints that would change what reads back are weakened: block scalars to double
+        quotes, then no hints at all."""
+        self._free()
+        if self._moved(since) or (seen is not None and seen != self._edits):
+            return _MOVED
+        self._busy = get_ident()
+        try:
+            value = None if prepared is None else prepared.value
+            if prepared is None or not prepared.hinted:
+                done = self._edit(doc, lambda: work(value))
+                self.stamp[0] += bool(done)  # before any other code can run
                 return done
-            snap.restore()
-        raise make_error("the edit would not read back", "other")
+            for weaker in (None, False, True):
+                tried = value if weaker is None else restyle(value, weaker)
+                snap = P.Snapshot(doc)
+                done = self._edit(doc, lambda tried=tried: work(tried))
+                fresh = _reread(doc.text, self._following(doc))
+                if fresh is not None and C.same_data(doc, fresh):
+                    self.stamp[0] += bool(done)
+                    return done
+                snap.restore()
+            refusal = E.refuse("other", "the edit would not read back")
+        except E.Refusal as exc:
+            refusal = exc
+        finally:
+            self._busy = 0
+            self._edits += 1
+        # The document is as it was: what building the error runs may edit it.
+        raise _fail(refusal)
 
-    def insert(self, d: int, path: Any, index: int, value: Any) -> None:
+    def _seal(self, doc: Doc) -> None:
+        """Keep what follows the document out of it, after an edit.
+
+        An indented comment before the next ``---`` belongs to the next document's text, so
+        nothing that looks at this document's alone sees it: a block scalar the edit left at
+        the end would read it as content. That scalar is written double-quoted instead."""
+        following = self._following(doc)
+        if not _INDENTED_COMMENT(following):
+            return
+        fresh = _reread(doc.text, following)
+        if fresh is not None and C.same_data(doc, fresh):
+            return
+        if _ends_in_block_scalar(doc):
+            _quote_end(doc)
+            fresh = _reread(doc.text, following)
+            if fresh is not None and C.same_data(doc, fresh):
+                return
+        raise E.refuse("other", "the edit would not read back")
+
+    def _following(self, doc: Doc) -> str:
+        """The text of the document after ``doc``, "" after the last one."""
+        docs = self._p.docs
+        at = next(i for i, other in enumerate(docs) if other is doc)
+        return docs[at + 1].text if at + 1 < len(docs) else ""
+
+    def insert(
+        self, d: int, path: Any, index: int, value: Any, since: int | None = None
+    ) -> bool | None:
         """Insert ``value`` before item ``index`` of the sequence at ``path``; an index past
         the end appends."""
+        self._free()  # before anything reads rows an edit may have half changed
         prepared = self.prepare(value)
+        seen = self._edits
+        if self._moved(since):
+            return None
         doc, loc = self._find(d, path, False)
         r = loc.row
         if doc.kind[r] == K_ALIAS:
@@ -291,16 +393,27 @@ class Handle:
             E.insert_item(doc, loc, min(index, n), value)
             return shifts
 
-        if self._write(doc, prepared, work):
-            self._version += 1
+        return None if self._write(doc, prepared, work, since, seen) is _MOVED else True
 
-    def insert_entry(self, d: int, path: Any, index: int, key: Any, value: Any) -> None:
+    def insert_entry(
+        self,
+        d: int,
+        path: Any,
+        index: int,
+        key: Any,
+        value: Any,
+        since: int | None = None,
+    ) -> bool | None:
         """Add ``key: value`` before entry ``index`` of the mapping at ``path``; an index past
         the end appends. A key the mapping already has is refused."""
+        self._free()  # before anything reads rows an edit may have half changed
         prepared = self.prepare(value)
         key = _tokens([key])[0]
         if type(key) is str and not key.isascii() and _SURROGATE(key):
             raise make_error("the string holds a lone surrogate, which is not text", "encoding")
+        seen = self._edits
+        if self._moved(since):
+            return None
         doc, loc = self._find(d, path, False)
         r = loc.row
         if doc.kind[r] == K_ALIAS:
@@ -309,25 +422,41 @@ class Handle:
             )
         if doc.kind[r] != K_MAP:
             raise TypeError("only a mapping takes a key at a position")
-        if T.find_entry(doc, r, key)[0] != -1:
+        self._free()
+        self._busy = get_ident()  # comparing keys can run the caller's code
+        try:
+            found = T.find_entry(doc, r, key)[0]
+        finally:
+            self._busy = 0
+        if found != -1:
             raise YAMLError(f"the mapping already has the key {key!r}", category="duplicate-key")
 
         def work(value: Any) -> None:
             E.insert_entry(doc, loc, index, key, value)
 
-        self._write(doc, prepared, work)
+        return None if self._write(doc, prepared, work, since, seen) is _MOVED else True
 
     # ---- comments -----------------------------------------------------------------------
 
-    def set_comment(self, d: int, path: Any, changes: dict) -> None:
+    def set_comment(
+        self, d: int, path: Any, changes: dict, since: int | None = None
+    ) -> bool | None:
         """Change the comments of the entry at ``path``. ``changes["above"]`` is a list of
         comment texts (empty: none), ``changes["eol"]`` a text or None; neither holds the ``#``.
         A key that is absent is left as it is. All or nothing."""
+        self._free()  # before anything reads rows an edit may have half changed
         toks = _tokens(path)
         if not toks:
             raise TypeError("the root of a document has no entry to comment")
+        if self._moved(since):
+            return None
         doc, loc = self._find(d, toks, False)
+        self._free()
+        if self._moved(since):
+            return None
+        self._busy = get_ident()
         snap = P.Snapshot(doc)
+        bounds = B.Bounds.of(self._p)
         try:
             if "above" in changes:
                 lines = [_raw_comment(t) for t in changes["above"]]
@@ -343,12 +472,20 @@ class Handle:
                 loc = self._recomment(d, toks, doc, text)
                 if _trailing(doc, loc) != raw:
                     raise E.refuse("other", "the comment would belong to another node")
-        except PatchError as exc:
+            if bounds is not None and bounds.max_size < _NONE:
+                bounds.resize(snap.text, doc.text)
+        except E.Refusal as exc:
             snap.restore()
-            raise _fail(exc) from None
+            refusal = exc
         except BaseException:
             snap.restore()
             raise
+        else:
+            return True
+        finally:
+            self._busy = 0
+            self._edits += 1
+        raise _fail(refusal)
 
     def _recomment(self, d: int, toks: list, doc: Doc, text: str) -> E.Loc:
         fresh = _reread(text)
@@ -359,12 +496,14 @@ class Handle:
 
     def leading_comment(self, d: int, path: Any) -> str | None:
         """The comment lines above the entry at ``path``, as written."""
+        self._free()
         doc, loc = self._find(d, path, False)
         return _leading(doc, C.entry_start(doc, loc))
 
     def marks(self, d: int, path: Any) -> tuple[int, int, list]:
         """``(line, column, entries)`` of the collection at ``path``, 1-based; each entry is
         ``(key line, key column, line, column)``, the key's pair None in a sequence."""
+        self._free()
         doc, loc = self._find(d, path)
         r = T.follow(doc, loc.row)
         if doc.kind[r] == K_MAP:
@@ -399,21 +538,36 @@ class Handle:
 
         return place
 
-    def remove(self, d: int, path: Any) -> None:
+    def remove(self, d: int, path: Any, since: int | None = None) -> bool | None:
+        self._free()  # before anything reads rows an edit may have half changed
         toks = _tokens(path)
         if not toks:
             self._doc(d)
             raise TypeError("the root of a document cannot be removed")
+        seen = self._edits
+        if self._moved(since):
+            return None
         doc, parent = self._find(d, toks[:-1], False)
         if doc.kind[parent.row] == K_ALIAS:
             raise make_error(
                 "the path goes through an alias; edit the anchored node instead", "refused-alias"
             )
         doc, loc = self._find(d, toks, False)
-        self._edit(doc, lambda: E.remove_node(doc, loc))
-        self._version += 1
+
+        def work(_: Any) -> bool:
+            E.remove_node(doc, loc)
+            return True
+
+        return None if self._write(doc, None, work, since, seen) is _MOVED else True
 
     # ---- patches ------------------------------------------------------------------------
+
+    def _patch_doc_or_refuse(self, d: Any) -> Doc:
+        try:
+            return self._patch_doc(d)
+        except E.Refusal as exc:
+            refusal = exc
+        raise _refused(refusal)
 
     def _patch_doc(self, d: Any) -> Doc:
         if not isinstance(d, int) or isinstance(d, bool):
@@ -424,6 +578,15 @@ class Handle:
         return docs[d]
 
     def resolve(self, d: int, pointer: str) -> list:
+        """The exact tokens an RFC 6901 pointer leads through (see ``_resolve``)."""
+        self._free()
+        try:
+            return self._resolve(d, pointer)
+        except E.Refusal as exc:
+            refusal = exc
+        raise _refused(refusal)
+
+    def _resolve(self, d: int, pointer: str) -> list:
         """The exact tokens an RFC 6901 pointer leads through, keys read by their text (so the
         tokens name the keys themselves: ``/1`` on ``0x1: a`` gives ``[1]``). A malformed pointer
         or two keys that fit is a ``PatchError``; nothing there is a ``KeyError`` or
@@ -469,6 +632,13 @@ class Handle:
         return out
 
     def _ops(self, ops: Any) -> list:
+        try:
+            return self._read_ops(ops)
+        except E.Refusal as exc:
+            refusal = exc
+        raise _refused(refusal)
+
+    def _read_ops(self, ops: Any) -> list:
         """The operations of a patch given as text (read under the document's limits) or as
         data (converted)."""
         limits = self._p.limits
@@ -489,17 +659,104 @@ class Handle:
 
     def patch(self, d: int, ops: Any) -> None:
         """Apply an RFC 6902 patch (a list of operations, or JSON text), all or nothing."""
+        self._free()  # before anything reads rows an edit may have half changed
         ops = self._ops(ops)
-        doc = self._patch_doc(d)
-        if P.apply_patch(doc, ops, self._p.limits):
-            self._version += 1
+        doc = self._patch_doc_or_refuse(d)
+        comment = _INDENTED_COMMENT(self._following(doc))
+        settle = None
+        if comment:
+            indent = len(comment[1])
+
+            def settle() -> None:
+                _quote_swallowing_end(doc, indent)
+
+        self._apply(
+            doc, lambda: P.apply_patch(doc, ops, self._p.limits, B.Bounds.of(self._p), settle)
+        )
 
     def merge_patch(self, d: int, patch: Any) -> None:
         """Apply an RFC 7396 merge patch (a JSON-shaped value), all or nothing."""
+        self._free()  # before anything reads rows an edit may have half changed
         patch = _unhinted(self.prepare(patch))
-        doc = self._patch_doc(d)
-        P.apply_merge(doc, patch, self._p.limits)
-        self._version += 1
+        doc = self._patch_doc_or_refuse(d)
+
+        def merge() -> bool:
+            P.apply_merge(doc, patch, self._p.limits, B.Bounds.of(self._p))
+            return True
+
+        self._apply(doc, merge)
+
+    def _apply(self, doc: Doc, work: Callable[[], bool]) -> None:
+        """Run a patch that rolls itself back when it fails."""
+        self._free()
+        self._busy = get_ident()
+        snap = P.Snapshot(doc)
+        try:
+            if work():
+                try:
+                    self._seal(doc)
+                except BaseException:
+                    snap.restore()
+                    raise
+                self.stamp[0] += 1
+            return
+        except E.Refusal as exc:
+            refusal = exc
+        finally:
+            self._busy = 0
+            self._edits += 1
+        raise _refused(refusal)
+
+
+# A comment that is indented, on the first line that is not blank; the group is its indentation.
+_INDENTED_COMMENT = re.compile(r"(?:[ \t]*(?:\r\n|\r|\n))*([ \t]+)#").match
+
+
+def _ends_in_block_scalar(doc: Doc) -> bool:
+    return bool(doc.kind) and doc.kind[-1] == K_SCALAR and doc.sty[-1] in "|>"
+
+
+def _quote_end(doc: Doc) -> None:
+    """Write the block scalar that ends the document double-quoted."""
+    value: Any = styled(doc.val[-1], '"')
+    tag = doc.tag[-1]
+    if tag is not None and not E.tag_survives(tag, value):
+        value = Tagged(tag, value)
+    E.replace_value(doc, _last_node(doc), value)
+
+
+def _quote_swallowing_end(doc: Doc, indent: int) -> None:
+    """Quote a block scalar at the end of the document that would read a comment indented by
+    ``indent`` in the text that follows as content. Looks only at that scalar, so a patch can
+    afford it after every operation."""
+    if _ends_in_block_scalar(doc):
+        content = E.block_content_indent(doc, len(doc.kind) - 1)
+        if content is not None and indent >= content:
+            _quote_end(doc)
+
+
+def _last_node(doc: Doc) -> E.Loc:
+    """Where the last node of the document is."""
+    loc = E.Loc()
+    row = 0
+    while doc.kind[row] in (K_MAP, K_SEQ):
+        child, before, count = row + 1, -1, 1
+        while child + doc.sz[child] < row + doc.sz[row]:
+            before, child, count = child, child + doc.sz[child], count + 1
+        loc.anc.append(row)
+        loc.parent = row
+        if doc.kind[row] == K_MAP:
+            loc.key, loc.index = before, -1
+        else:
+            loc.key, loc.index = -1, count - 1
+            loc.prev_end = E.item_at(doc, row, count - 1)[1]
+        row = child
+    loc.row = row
+    return loc
+
+
+# What ``_write`` says when the stream was edited after ``since``.
+_MOVED = object()
 
 
 _PROPS_TRAILING = re.compile(r"[ \t]*(?:[&!][^ \t\r\n]*[ \t]*)*(#[^\r\n]*)").match
@@ -858,13 +1115,16 @@ def _unhinted(prepared: Prepared) -> Any:
     return restyle(prepared.value, True) if prepared.hinted else prepared.value
 
 
-def _reread(text: str) -> Doc | None:
-    """One document's text read again, None when it is not one well-formed document."""
+def _reread(text: str, following: str = "") -> Doc | None:
+    """One document's text read again as it stands in the stream, before ``following``; None
+    when it is not one well-formed document that ends where it did. (A block scalar written
+    before an indented comment that the next document holds would take the comment in.)"""
+    stream = text + following
     try:
-        docs, _tail = T.build(text, parse_events(text, 1 << 62))
+        docs, _tail = T.build(stream, parse_events(stream, 1 << 62))
     except YAMLError:
         return None
-    return docs[0] if len(docs) == 1 and docs[0].text == text else None
+    return docs[0] if docs and docs[0].text == text else None
 
 
 def parse(data: Any, limits: Any) -> Handle:

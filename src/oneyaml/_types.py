@@ -67,9 +67,11 @@ class FrozenMapping(Mapping):
     def __init__(self, items: Mapping | None = None) -> None:
         # The dict is taken over, not copied: the loader hands over one it has just built.
         self._items = items if type(items) is dict else dict(items or {})
-        # Hashed once, here, from the children's stored hashes, so hashing never recurses.
+        # Hashed once, here, from the children's stored hashes, so hashing never recurses. The
+        # entries' hashes are sorted rather than put in a set, which entries chosen to collide
+        # would make quadratic.
         try:
-            self._hash: int | None = hash(frozenset(self._items.items()))
+            self._hash: int | None = hash(tuple(sorted(map(hash, self._items.items()))))
         except TypeError:
             self._hash = None
 

@@ -19,8 +19,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use oneyaml::{
-    ColumnUnit, Document, DocumentMut, EditError, LineIndex, MergePatch, NodeId, NodeKind, NodeRef,
-    Patch, PatchErrorKind, PatchOp, ScalarStyle, Stream, Value,
+    ColumnUnit, Document, DocumentMut, EditError, LineIndex, MergePatch, NodeId, NodeKind, NodeMut,
+    NodeRef, NodeStyle, Patch, PatchErrorKind, PatchOp, Path, ScalarStyle, Stream, StyleRequest,
+    Value,
 };
 use oneyaml_syntax::decode_strict;
 use pyo3::buffer::PyBuffer;
@@ -866,6 +867,8 @@ impl Drop for Held<'_> {
 #[pyclass(frozen, module = "oneyaml._native")]
 pub struct Handle {
     state: Mutex<State>,
+    /// `[version]`, for Python to look at without a call.
+    stamp: Py<PyList>,
     /// The thread that holds `state`, so a call that comes back in on that same thread (a
     /// finalizer or callback run while objects are built) is refused instead of waiting for
     /// itself. Held only for an instant, never across a call into Python.
@@ -934,6 +937,7 @@ pub fn parse(
                     None => detect_encoding(&bytes),
                 };
                 Ok(Handle {
+                    stamp: PyList::new(py, [0u64])?.unbind(),
                     owner: Mutex::new(None),
                     state: Mutex::new(State {
                         stream,
@@ -1007,7 +1011,12 @@ impl Handle {
         f: impl FnOnce(&mut State) -> Result<T, Refusal>,
     ) -> PyResult<T> {
         let mut st = self.lock(py)?;
+        let before = st.version;
         let result = f(&mut st);
+        if st.version != before {
+            // Neither making an `int` nor dropping one runs any Python code.
+            self.stamp.bind(py).set_item(0, st.version)?;
+        }
         drop(st);
         result.map_err(|r| r.into_err(py))
     }
@@ -1149,6 +1158,41 @@ impl Handle {
 #[pyclass(frozen, module = "oneyaml._native")]
 pub struct Prepared {
     value: Value,
+    /// The styles to write it in, when it was handed over with any.
+    style: Option<StyleRequest>,
+}
+
+/// The styles of `(path, hint)` pairs: a path is keys (`str`) and indices (`int`), a hint the
+/// one-character name the Python writers give a style.
+fn style_request(rules: &Bound<'_, PyList>) -> PyResult<StyleRequest> {
+    let mut out = StyleRequest::new();
+    for rule in rules.iter() {
+        let (steps, hint): (Bound<'_, PyList>, String) = rule.extract()?;
+        let mut path = Path::new();
+        for step in steps.iter() {
+            match step.cast::<PyString>() {
+                Ok(key) => path.push_key(key.to_str()?),
+                Err(_) => path.push_index(step.extract()?),
+            }
+        }
+        let style = match hint.as_str() {
+            ":" => NodeStyle::Plain,
+            "'" => NodeStyle::SingleQuoted,
+            "\"" => NodeStyle::DoubleQuoted,
+            "|" => NodeStyle::Literal,
+            ">" => NodeStyle::Folded,
+            "b" => NodeStyle::Block,
+            "f" => NodeStyle::Flow,
+            _ => return Err(PyTypeError::new_err("not a style")),
+        };
+        out = out.at(path, style);
+    }
+    Ok(out)
+}
+
+/// The styles a value was prepared with.
+fn style_of(value: &Bound<'_, PyAny>) -> Option<StyleRequest> {
+    value.cast::<Prepared>().ok()?.get().style.clone()
 }
 
 /// The Python exception for a failed patch: its kind is the category (the edit layer's own
@@ -1245,6 +1289,11 @@ impl Handle {
     /// Number of documents in the stream.
     fn count(&self, py: Python<'_>) -> PyResult<usize> {
         guarded(py, || Ok(self.lock(py)?.stream.len()))
+    }
+
+    #[getter]
+    fn stamp(&self, py: Python<'_>) -> Py<PyList> {
+        self.stamp.clone_ref(py)
     }
 
     /// Bumps on every edit that can move or replace a collection.
@@ -1507,10 +1556,17 @@ impl Handle {
     }
 
     /// Convert a value ahead of an edit (see `Prepared`). Takes no lock.
-    fn prepare(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Prepared> {
+    #[pyo3(signature = (value, styles=None))]
+    fn prepare(
+        &self,
+        py: Python<'_>,
+        value: &Bound<'_, PyAny>,
+        styles: Option<&Bound<'_, PyList>>,
+    ) -> PyResult<Prepared> {
         guarded(py, || {
             Ok(Prepared {
                 value: self.to_value(py, value)?,
+                style: styles.map(style_request).transpose()?,
             })
         })
     }
@@ -1591,27 +1647,34 @@ impl Handle {
 
     /// Assign `value` at `path` (an existing node is replaced, a missing mapping key added).
     /// True when the edit could move or replace a collection (the version moved).
+    #[pyo3(signature = (d, path, value, since=None))]
     fn set(
         &self,
         py: Python<'_>,
         d: usize,
         path: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
-    ) -> PyResult<bool> {
+        since: Option<u64>,
+    ) -> PyResult<Option<bool>> {
         guarded(py, || {
             let toks = tokens(path)?;
             let v = self.to_value(py, value)?;
+            let style = style_of(value);
             self.locked(py, |st| {
+                if moved(st, since) {
+                    return Ok(None);
+                }
                 touch(st);
-                let structural = set_at(&mut Self::doc(st, d)?, &toks, &v)?;
+                let structural = set_at(&mut Self::doc(st, d)?, &toks, &v, style.as_ref())?;
                 changed(st, structural);
-                Ok(structural)
+                Ok(Some(structural))
             })
         })
     }
 
     /// Insert `value` before item `index` of the sequence at `path`; an index past the end
     /// appends (so an append is one atomic call).
+    #[pyo3(signature = (d, path, index, value, since=None))]
     fn insert(
         &self,
         py: Python<'_>,
@@ -1619,11 +1682,16 @@ impl Handle {
         path: &Bound<'_, PyAny>,
         index: usize,
         value: &Bound<'_, PyAny>,
-    ) -> PyResult<()> {
+        since: Option<u64>,
+    ) -> PyResult<Option<bool>> {
         guarded(py, || {
             let toks = tokens(path)?;
             let v = self.to_value(py, value)?;
+            let style = style_of(value);
             self.locked(py, |st| {
+                if moved(st, since) {
+                    return Ok(None);
+                }
                 touch(st);
                 let structural = {
                     let mut doc = Self::doc(st, d)?;
@@ -1639,12 +1707,95 @@ impl Handle {
                     };
                     // As `list.insert`: a position past the end appends.
                     let shifts = index < len;
-                    doc.node_mut(id)?.insert_at(index.min(len), &v)?;
+                    let mut node = doc.node_mut(id)?;
+                    match &style {
+                        Some(s) => node.insert_at_styled(index.min(len), &v, s.clone())?,
+                        None => node.insert_at(index.min(len), &v)?,
+                    };
                     shifts
                 };
                 changed(st, structural);
-                Ok(())
+                Ok(Some(true))
             })
+        })
+    }
+
+    /// Add `key: value` before entry `index` of the mapping at `path`; an index past the end
+    /// appends. A key the mapping already has is refused.
+    #[pyo3(signature = (d, path, index, key, value, since=None))]
+    #[allow(clippy::too_many_arguments)] // the Python signature
+    fn insert_entry(
+        &self,
+        py: Python<'_>,
+        d: usize,
+        path: &Bound<'_, PyAny>,
+        index: usize,
+        key: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+        since: Option<u64>,
+    ) -> PyResult<Option<bool>> {
+        guarded(py, || {
+            let toks = tokens(path)?;
+            if let Ok(text) = key.cast::<PyString>()
+                && text.to_str().is_err()
+            {
+                return Err(raise(
+                    py,
+                    "the string holds a lone surrogate, which is not text",
+                    "encoding",
+                    None,
+                    None,
+                ));
+            }
+            let name = tokens(PyList::new(py, [key])?.as_any())?.remove(0);
+            let v = self.to_value(py, value)?;
+            let style = style_of(value);
+            let added = self.locked(py, |st| {
+                if moved(st, since) {
+                    return Ok(None);
+                }
+                touch(st);
+                let mut doc = Self::doc(st, d)?;
+                let map = walk(&doc, &toks, false)?;
+                if map.kind() == NodeKind::Alias {
+                    return Err(Miss::ThroughAlias.into());
+                }
+                let Some(entries) = map.as_mapping() else {
+                    return Err(
+                        PyTypeError::new_err("only a mapping takes a key at a position").into(),
+                    );
+                };
+                if find_entry(map, &name)?.is_some() {
+                    return Ok(Some(false));
+                }
+                let index = index.min(entries.len());
+                let id = map.id();
+                let mut node = doc.node_mut(id)?;
+                match (&name, style) {
+                    (Tok::Text(s), Some(sr)) => {
+                        node.insert_entry_at_styled(index, s.as_str(), &v, sr)?
+                    }
+                    (Tok::Text(s), None) => node.insert_entry_at(index, s.as_str(), &v)?,
+                    (other, Some(sr)) => {
+                        node.insert_entry_at_styled(index, other.key_value(), &v, sr)?
+                    }
+                    (other, None) => node.insert_entry_at(index, other.key_value(), &v)?,
+                };
+                changed(st, false);
+                Ok(Some(true))
+            })?;
+            if added != Some(false) {
+                return Ok(added);
+            }
+            let shown = key_repr(py, &name)?;
+            Err(Self::fail(
+                py,
+                Fail::Yaml {
+                    category: "duplicate-key",
+                    message: format!("the mapping already has the key {shown}"),
+                    at: None,
+                },
+            ))
         })
     }
 
@@ -1730,10 +1881,20 @@ impl Handle {
     }
 
     /// Remove the node at `path` from its mapping or sequence.
-    fn remove(&self, py: Python<'_>, d: usize, path: &Bound<'_, PyAny>) -> PyResult<()> {
+    #[pyo3(signature = (d, path, since=None))]
+    fn remove(
+        &self,
+        py: Python<'_>,
+        d: usize,
+        path: &Bound<'_, PyAny>,
+        since: Option<u64>,
+    ) -> PyResult<Option<bool>> {
         guarded(py, || {
             let toks = tokens(path)?;
             self.locked(py, |st| {
+                if moved(st, since) {
+                    return Ok(None);
+                }
                 touch(st);
                 {
                     let mut doc = Self::doc(st, d)?;
@@ -1772,7 +1933,7 @@ impl Handle {
                     }
                 }
                 changed(st, true);
-                Ok(())
+                Ok(Some(true))
             })
         })
     }
@@ -1827,6 +1988,24 @@ fn path_of<'d>(doc: &'d Document, tokens: &[String]) -> Result<Vec<Step<'d>>, Mi
     Ok(out)
 }
 
+/// Whether the version has moved past the one, `since`, a caller saw: its edit is then not
+/// made, for the place it names may hold something else.
+fn moved(st: &State, since: Option<u64>) -> bool {
+    since.is_some_and(|n| n != st.version)
+}
+
+/// Python's `repr` of a key, made from the key's value: the caller's own `__repr__` is not run.
+fn key_repr(py: Python<'_>, key: &Tok) -> PyResult<String> {
+    Ok(match key {
+        Tok::Text(s) => PyString::new(py, s).repr()?.to_string(),
+        Tok::Key(Value::Number(n)) if n.is_f64() => match n.as_f64() {
+            Some(f) => PyFloat::new(py, f).repr()?.to_string(),
+            None => n.to_string(),
+        },
+        other => other.shown(),
+    })
+}
+
 /// Called before every attempt to change the stream, so that its source is never taken for the
 /// text once that may have moved on (an attempt that fails is covered too).
 fn touch(st: &mut State) {
@@ -1848,17 +2027,35 @@ fn is_collection(n: NodeRef<'_>) -> bool {
     matches!(n.resolved().kind(), NodeKind::Mapping | NodeKind::Sequence)
 }
 
+/// `set`, in the styles asked for.
+fn put(node: &mut NodeMut<'_>, v: &Value, style: Option<&StyleRequest>) -> Result<(), EditError> {
+    match style {
+        Some(s) => node.set_styled(v, s.clone())?,
+        None => node.set(v)?,
+    };
+    Ok(())
+}
+
 /// Returns whether the edit replaced a collection.
-fn set_at(doc: &mut DocumentMut<'_>, toks: &[Tok], v: &Value) -> Result<bool, Refusal> {
+fn set_at(
+    doc: &mut DocumentMut<'_>,
+    toks: &[Tok],
+    v: &Value,
+    style: Option<&StyleRequest>,
+) -> Result<bool, Refusal> {
     let collection_value = matches!(v, Value::Mapping(_) | Value::Sequence(_));
     let Some((last, parents)) = toks.split_last() else {
         // The root.
         return match doc.root().map(|r| (r.id(), is_collection(r))) {
             Some((id, was)) => {
-                doc.node_mut(id)?.set(v)?;
+                put(&mut doc.node_mut(id)?, v, style)?;
                 Ok(was || collection_value)
             }
             None => {
+                // A root that is not there has no styled form: the same answer as the pure editor.
+                if style.is_some() {
+                    return Err(Miss::NoRoot.into());
+                }
                 doc.set_root(v)?;
                 Ok(false)
             }
@@ -1872,14 +2069,16 @@ fn set_at(doc: &mut DocumentMut<'_>, toks: &[Tok], v: &Value) -> Result<bool, Re
             match found {
                 Some((_, node)) => {
                     let (id, was) = (node.id(), is_collection(node));
-                    doc.node_mut(id)?.set(v)?;
+                    put(&mut doc.node_mut(id)?, v, style)?;
                     Ok(was || collection_value)
                 }
                 None => {
                     let mut p = doc.node_mut(pid)?;
-                    match last {
-                        Tok::Text(s) => p.insert(s.as_str(), v),
-                        other => p.insert(other.key_value(), v),
+                    match (last, style) {
+                        (Tok::Text(s), None) => p.insert(s.as_str(), v),
+                        (other, None) => p.insert(other.key_value(), v),
+                        (Tok::Text(s), Some(sr)) => p.insert_styled(s.as_str(), v, sr.clone()),
+                        (other, Some(sr)) => p.insert_styled(other.key_value(), v, sr.clone()),
                     }?;
                     Ok(false)
                 }
@@ -1897,7 +2096,11 @@ fn set_at(doc: &mut DocumentMut<'_>, toks: &[Tok], v: &Value) -> Result<bool, Re
                 return Err(Miss::Index(last.shown(), len).into());
             };
             let was = is_collection(item);
-            doc.node_mut(pid)?.replace_at(i, v)?;
+            let mut p = doc.node_mut(pid)?;
+            match style {
+                Some(sr) => p.replace_at_styled(i, v, sr.clone())?,
+                None => p.replace_at(i, v)?,
+            };
             Ok(was || collection_value)
         }
         NodeKind::Alias => Err(Miss::ThroughAlias.into()),

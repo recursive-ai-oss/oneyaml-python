@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .._errors import make_error
+from ._parser import linecol
 
 _BOMS = (
     (b"\xff\xfe\x00\x00", "utf-32-le"),
@@ -13,7 +14,6 @@ _BOMS = (
     (b"\xff\xfe", "utf-16-le"),
     (b"\xfe\xff", "utf-16-be"),
 )
-_BREAKS = re.compile(r"\r\n|\r|\n")
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 
 
@@ -53,12 +53,5 @@ def decode(data: bytes | bytearray | memoryview | str) -> str:
         return body.decode(codec)
     except UnicodeDecodeError as exc:
         before = body[: exc.start].decode(codec, errors="ignore")
-        breaks = _BREAKS.findall(before)
-        if breaks:
-            line = 1 + len(breaks)
-            last = _BREAKS.split(before)[-1]
-        else:
-            line, last = 1, before
-        # A byte order mark that opens a line is no column.
-        column = len(last.lstrip("\ufeff")) + 1
+        line, column = linecol(before, len(before))
         raise make_error(f"invalid {codec} input: {exc.reason}", "encoding", line, column) from None

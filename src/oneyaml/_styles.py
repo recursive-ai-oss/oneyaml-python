@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ._types import Tagged
+
 __all__ = [
     "Block",
     "DoubleQuoted",
@@ -171,3 +173,108 @@ def refused_wrapper(exc: TypeError) -> bool:
         and message[len(before) : -len(after)] in _NAMES
         for before, after in _REFUSALS
     )
+
+
+# ---- the styles as the native engine takes them ------------------------------------------------
+# The engine is given the plain value and, beside it, the style of each node that asks for one,
+# named by its path inside the value.
+
+# Path steps in all of one request. Past it (hints at every level of a very deep value) the
+# paths would cost more than the edit itself.
+_PATH_STEPS = 100_000
+
+
+def _segment(key: Any, mapping: dict) -> str | int | None:
+    """The path step that names ``key`` in ``mapping``, or None when no step names just it."""
+    if isinstance(key, str):
+        return str.__str__(key)
+    if key is None:
+        name = "null"
+    elif isinstance(key, bool):
+        name = "true" if key else "false"
+    elif isinstance(key, int):
+        if 0 <= key < 1 << 63:
+            return key
+        if key < -(1 << 63) or key > 0:
+            return None
+        name = str(key)
+    elif isinstance(key, float):
+        text = {"inf": ".inf", "-inf": "-.inf", "nan": ".nan"}
+        name = text.get(repr(key), repr(key))
+    else:
+        return None
+    return None if name in mapping else name  # a string key of that text would be found first
+
+
+def style_rules(value: Any) -> list[tuple[list, str]] | None:
+    """``(path, hint)`` for each node of the prepared ``value`` that carries a style, or None
+    when one of them cannot be named by a path. No recursion."""
+    rules: list[tuple[list, str]] = []
+    steps = 0
+    # (node, its place as (the place above, step) or (), inside a flow collection)
+    stack: list[tuple[Any, tuple | None, bool]] = [(value, (), False)]
+    while stack:
+        node, place, flow = stack.pop()
+        if isinstance(node, Tagged):  # a path, and the style of the value, go through a tag
+            node = node.value
+        kind = type(node)
+        if kind is StyledStr or kind is StyledDict or kind is StyledList:
+            hint = node.hint
+            # Inside a flow collection every collection is written in flow style anyway.
+            if not (flow and hint in "fb"):
+                path: list = []
+                at = place
+                while at:
+                    at, step = at
+                    path.append(step)
+                steps += len(path) + 1
+                if place is None or steps > _PATH_STEPS:
+                    return None
+                path.reverse()
+                rules.append((path, hint))
+                flow = flow or hint == "f"
+        if isinstance(node, dict):
+            children: Any = node.items()
+        elif isinstance(node, list):
+            children = enumerate(node)
+        else:
+            continue
+        for key, child in children:
+            if isinstance(child, (dict, list, Tagged, StyledStr)):
+                if place is not None:
+                    step = _segment(key, node) if isinstance(node, dict) else key
+                    below = None if step is None else (place, step)
+                else:
+                    below = None
+                stack.append((child, below, flow))
+    return rules
+
+
+def rendered_bound(value: Any, size: int) -> int:
+    """More bytes than any writing of the prepared ``value`` into a document of ``size`` bytes can
+    take: every line indented as far as that document could make it, every character escaped."""
+    lines = chars = deepest = 0
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        node, level = stack.pop()
+        lines += 1
+        deepest = max(deepest, level)
+        if isinstance(node, Tagged):
+            chars += len(node.tag)
+            node = node.value
+        if isinstance(node, str):
+            lines += node.count("\\n")
+            chars += len(node)
+        elif isinstance(node, (list, tuple)):
+            stack.extend((child, level + 1) for child in node)
+        elif hasattr(node, "items"):
+            for key, child in node.items():
+                stack.append((key, level + 1))
+                stack.append((child, level + 1))
+        elif isinstance(node, bytes):
+            chars += 2 * len(node)
+        elif isinstance(node, int):
+            chars += node.bit_length() // 3 + 2
+        else:
+            chars += 32
+    return 12 * chars + lines * (size * (deepest + 1) + 16)

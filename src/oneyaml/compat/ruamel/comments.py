@@ -130,13 +130,15 @@ class LineCol:
                 return marks, None
             return marks, {k: i for i, k in enumerate(h.keys(d, path))}
 
-        with src.doc._core.lock:
-            # A dump says it is about to edit before it does, and edits under this lock. The
-            # second look is for a dump made on this thread while the read was under way.
-            if not src.dirty:
-                found = of(src.doc)
+        # A dump says it is about to edit before it does, and edits under this lock. Once it
+        # has, the lock is not wanted: what is read is a fresh parse.
+        if not src.dirty:
+            with src.doc._core.lock:
                 if not src.dirty:
-                    return found
+                    found = of(src.doc)
+                    # A dump made on this thread while the read was under way.
+                    if not src.dirty:
+                        return found
         if src.pristine is None:
             src.pristine = parse(src.raw, limits=src.limits)
         with src.pristine._core.lock:

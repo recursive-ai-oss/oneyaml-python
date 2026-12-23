@@ -161,7 +161,7 @@ def test_a_patch_copies_a_node_that_has_collection_keys(api):
         ("a: 1   # one\nb: 2\t# two\n", [], True, "true\n"),
         (" - a\n - b\n", [], {"q": 1}, " q: 1\n"),
         ("a:\n  b: 1\nc: 2\n", ["a"], "x\ny", "a: |-\n  x\n  y\nc: 2\n"),
-        ("a: {b: 1}\n", ["a"], "x\ny\n", "a: |\n  x\n  y\n"),
+        pytest.param("a: {b: 1}\n", ["a"], "x\ny\n", 'a: "x\\ny\\n"\n', id="over-a-flow-mapping"),
         ("- |+\n   \n", [], 5, "5\n"),
         ("? k\n: - one # a\n  - two # b\n", ["k"], {"q": [1]}, "? k\n:\n  q:\n    - 1\n"),
     ],
@@ -194,3 +194,136 @@ def test_a_member_added_to_a_pair_in_a_flow_sequence_gives_the_pair_braces(api):
     assert bytes(doc) == b"x: [1, {a: 0, nk: z}, 2]  # c\ny: 1\n"
     doc.patch([{"op": "add", "path": "/x/1/o", "value": 4}])
     assert oneyaml.loads(bytes(doc)) == {"x": [1, {"a": 0, "nk": "z", "o": 4}, 2], "y": 1}
+
+
+# ---- a keep block scalar at the end of what is replaced ----
+# Its blank lines go with it, so the new text has to end its last line itself.
+
+KEEP_ENDS = {
+    "sequence": "a:\n- |+\n  x\n\n",
+    "mapping": "a:\n  c: |+\n    x\n\n",
+    "nested": "a:\n  c:\n    d: |+\n      x\n\n",
+    "folded": "a:\n- >+\n  x\n\n",
+    "scalar": "a: |+\n  x\n\n",
+}
+AFTER_IT = ["b: 1\n", "# c\nb: 1\n"]
+WRITTEN = [
+    "p\nq",
+    "p\nq\n",
+    "p",
+    7,
+    ["p\nq"],
+    {"k": "v"},
+    [],
+    oneyaml.Flow([1]),
+    oneyaml.Flow({"k": 1}),
+    oneyaml.Literal("l\nm\n"),
+    oneyaml.Folded("f g\n"),
+    oneyaml.Tagged("!t", "p\nq"),
+]
+
+
+def plain(value):
+    value = getattr(value, "value", value) if type(value) is oneyaml.Flow else value
+    if type(value) in (oneyaml.Literal, oneyaml.Folded):
+        return str(value.value)
+    return value
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("shape", KEEP_ENDS)
+def test_replacing_what_ends_in_a_keep_scalar_leaves_the_next_key(api, shape, newline):
+    for after in AFTER_IT:
+        text = (KEEP_ENDS[shape] + after).replace("\n", newline)
+        for value in WRITTEN:
+            doc = oneyaml.parse(text)
+            doc["a"] = value
+            out = str(doc)
+            assert oneyaml.loads(out) == {"a": plain(value), "b": 1}, (value, out)
+            assert out.endswith(after.replace("\n", newline)), (value, out)
+
+
+@pytest.mark.parametrize("how", ["patch", "merge_patch"])
+def test_patches_over_a_keep_scalar_leave_the_next_key(api, how):
+    for shape in KEEP_ENDS.values():
+        doc = oneyaml.parse(shape + "b: 1\n")
+        if how == "patch":
+            doc.patch([{"op": "replace", "path": "/a", "value": "p\nq"}])
+        else:
+            doc.merge_patch({"a": "p\nq"})
+        assert str(doc) == "a: |-\n  p\n  q\nb: 1\n"
+
+
+# ---- a comment behind what is replaced ----
+# A comment that stays must not be indented so that a new block scalar reads it as content.
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        "- |\n    x\n",
+        "- - |\n    x\n",
+        "  c: |\n    x\n",
+        "- |\n    x\n\n",
+        " [1]",
+        " []",
+        " {c: 1}",
+    ],
+)
+@pytest.mark.parametrize("indent", [1, 2, 4])
+def test_a_comment_behind_a_replaced_collection_is_never_content(api, old, indent):
+    head = "a:" + (old + "\n" if old.startswith(" [") or old.startswith(" {") else "\n" + old)
+    text = head + " " * indent + "# c\nb: 1\n"
+    for value in ("p\nq", ["p\nq"], 5):
+        doc = oneyaml.parse(text)
+        try:
+            doc["a"] = value
+        except YAMLError:
+            # The native backend keeps the comment's owner, and so refuses some of these.
+            assert api.name == "native" and str(doc) == text, value
+            continue
+        assert oneyaml.loads(str(doc)) == {"a": value, "b": 1}, (value, str(doc))
+
+
+# ---- multi-line text over a collection ----
+
+
+@pytest.mark.parametrize(
+    "old",
+    ["[1]", "{c: 1}", "[]", "{}"],
+    ids=["sequence", "mapping", "empty sequence", "empty mapping"],
+)
+def test_multi_line_text_over_a_flow_collection_stays_on_its_line(api, old):
+    for how, comment in [("set", ""), ("patch", ""), ("set", "  # c"), ("patch", "  # c")]:
+        doc = oneyaml.parse(f"a: {old}{comment}\nb: 1\n")
+        if how == "set":
+            doc["a"] = "p\nq"
+        else:
+            doc.patch([{"op": "replace", "path": "/a", "value": "p\nq"}])
+        assert str(doc) == f'a: "p\\nq"{comment}\nb: 1\n', how
+
+
+def test_a_block_collection_or_an_asked_for_style_still_gets_a_block(api):
+    doc = oneyaml.parse("a:\n- 1\nb: [1]\n")
+    doc["a"] = "p\nq"
+    doc["b"] = oneyaml.Literal("p\nq")
+    assert str(doc) == "a: |-\n  p\n  q\nb: |-\n  p\n  q\n"
+
+
+# ---- a patch and the same operations one at a time ----
+
+
+def test_a_patch_quotes_before_an_indented_comment_as_single_operations_do(api):
+    # The comment before the marker would be content of an indented block scalar, also of one
+    # that only the first operation leaves at the end of its document.
+    text = "a: 1\n    # note\n---\nb: 2\n"
+    ops = [
+        {"op": "add", "path": "/n", "value": "  indented\nrest\n"},
+        {"op": "add", "path": "/z", "value": 1},
+    ]
+    whole, steps = oneyaml.parse(text), oneyaml.parse(text)
+    whole.patch(ops)
+    for op in ops:
+        steps.patch([op])
+    want = 'a: 1\nn: "  indented\\nrest\\n"\nz: 1\n    # note\n---\nb: 2\n'
+    assert str(whole) == str(steps) == want

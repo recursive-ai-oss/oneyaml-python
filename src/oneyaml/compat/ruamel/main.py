@@ -68,6 +68,7 @@ from typing import Any
 
 from ... import Limits, YAMLError, _api, parse
 from ..._limits import _NONE
+from ..._pure._decode import decode
 from . import _apply, _emit, _load
 from .comments import _Source
 from .error import ComposerError, ConstructorError, convert
@@ -259,7 +260,7 @@ class YAML:
 
     def _load_safe(self, raw: Any, lim: Limits) -> list[Any]:
         if self.typ == "unsafe":
-            probe = raw if isinstance(raw, str) else bytes(raw).decode("utf-8", "replace")
+            probe = decode(raw)  # as the loader reads it: UTF-16 and UTF-32 too
             m = _PYTHON_TAG.search(probe)
             if m:
                 raise convert(
@@ -276,7 +277,7 @@ class YAML:
             out = []
             for d in range(h.count()):
                 plain = _load.fix_scalars(h.value(d, []), h, d, digits, types=True)
-                out.append(_load.merge_keys(plain))
+                out.append(_load.merge_keys(plain, lim.key_collisions))
             return out
         return list(_api._impl.load(raw, lim, True))
 

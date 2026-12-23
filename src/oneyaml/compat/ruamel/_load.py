@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from ..._errors import make_error
+from ..._hashes import MESSAGE, colliding_key
 from ..._limits import _NONE
 from ..._types import Tagged
 from ..._yaml11 import Reject, timestamp
@@ -163,7 +164,7 @@ def _convert(text: str, digits_cap: int) -> Any:
     return None
 
 
-def merge_keys(plain: Any) -> Any:
+def merge_keys(plain: Any, cap: int | None = None) -> Any:
     """Apply ``<<`` merges as ruamel's safe loader does: keys of the merged mapping(s) are added
     unless the mapping has them itself, earlier sources before later ones."""
     if type(plain) is not dict and type(plain) is not list:
@@ -211,6 +212,10 @@ def merge_keys(plain: Any) -> Any:
                 if deps:
                     work.extend(deps)
                     continue
+            if cap is not None:
+                keys = [k for s in (*sources, node) for k in s]
+                if colliding_key(keys, cap) is not None:
+                    raise make_error(MESSAGE, "limit")
             merged: dict = {}
             for s in sources:
                 for k, v in s.items():

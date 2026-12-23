@@ -115,11 +115,14 @@ class _Core:
     taken, and stops at the first path nothing was ever recorded under.
     """
 
-    __slots__ = ("books", "floor", "h", "limits", "lock", "nbooks", "tick")
+    __slots__ = ("books", "floor", "h", "limits", "lock", "nbooks", "tick", "stamp", "version")
 
     def __init__(self, handle: Any, limits: Limits) -> None:
         self.h = handle
         self.limits = limits
+        # The handle keeps its version here too, to be looked at without a call.
+        self.stamp = handle.stamp
+        self.version = self.stamp[0]  # the one the books account for
         # Held across "is this view still good?" + the backend call + the note of an edit, so
         # that another thread's insert cannot slip in between and move the item under a view.
         # No user code ever runs under it: values are converted before it is taken.
@@ -134,6 +137,7 @@ class _Core:
         """Note an edit: the node at ``path`` is gone (``index`` None), or the items of the
         sequence at ``path`` from ``index`` on moved."""
         self.tick += 1
+        self.version = self.stamp[0]
         book = self.books.get(d)
         if book is None:
             book = self.books[d] = _Book()
@@ -166,6 +170,7 @@ class _Core:
         """Every view taken so far is stale: a patch changed the document in ways not tracked
         edit by edit. A document's root is not a view of a node and stays good."""
         self.tick += 1
+        self.version = self.stamp[0]
         self._clear()
         self.floor = self.tick
 
@@ -196,6 +201,10 @@ class _Core:
 # ---- edits the native engine does not make yet ------------------------------------------------
 
 
+# Mapping keys the engine cannot insert at a position.
+_PURE_KEYS = (tuple, FrozenMapping, Tagged)
+
+
 def _prepared(core: _Core, value: Any, pure: bool = False) -> Any:
     """``value`` as an edit takes it, converted before the stream lock is taken: reading it may
     run any code of the caller's (a lazy sequence, say), which must never run while another
@@ -211,30 +220,84 @@ def _prepared(core: _Core, value: Any, pure: bool = False) -> Any:
         except TypeError as exc:
             if not _styles.refused_wrapper(exc):
                 raise
-    # The native engine takes no style hints: such a value goes through the pure editor.
+    # The native converter knows no style wrappers: the pure one reads them.
     from ._pure._prepare import prepare
 
-    return prepare(value, core.limits)
+    prepared = prepare(value, core.limits)
+    if not pure and prepared.hinted and hasattr(core.h, "reload"):
+        rules = _styles.style_rules(prepared.value)
+        if rules is not None and _within_size(core, prepared.value):
+            return core.h.prepare(prepared.value, rules)
+    return prepared
 
 
-def _write(core: _Core, op: str, value: Any, edit: Callable[[Any], Any]) -> Any:
-    """Make the edit ``edit(handle)``, the handle operation ``op`` with ``value``; call it with
+def _steady(core: _Core, read: Callable[[], Any]) -> Any:
+    """``read()``, the check of a view and the backend call it allows, with no edit between
+    them that moved anything; call it with the stream lock held. The lock lets its own thread
+    in again, so code that happens to run meanwhile can edit the document: what was read, or
+    how it was refused, may then be about another item, and it is read again."""
+    stamp = core.stamp
+    for _ in range(_TRIES):
+        since = stamp[0]
+        try:
+            result = read()
+        except Exception:
+            if stamp[0] == since:
+                raise
+            continue
+        if stamp[0] == since:
+            return result
+    raise _overtaken("read")
+
+
+def _change(core: _Core, edit: Callable[[Any, int], Any]) -> Any:
+    """``edit(handle, since)``: the check of a view and the edit it allows. The handle makes
+    the edit only if its version is still ``since``, and says None if it is not."""
+    h, stamp = core.h, core.stamp
+    for _ in range(_TRIES):
+        result = edit(h, stamp[0])
+        if result is not None:
+            return result
+    raise _overtaken("make this edit, which was not made")
+
+
+def _overtaken(what: str) -> YAMLError:
+    return YAMLError(f"the document was edited during each of {_TRIES} tries to {what}")
+
+
+def _write(core: _Core, value: Any, edit: Callable[[Any, Any], Any], pure: bool = False) -> Any:
+    """Make the edit ``edit(handle, since)`` of ``value`` (see :func:`_change`); call it with
     the stream lock held. ``edit`` finds its place in the document itself, since it may be run
     again.
 
-    This and :func:`_through_pure` are where an edit the native engine does not make yet (a
-    value with style hints, a mapping entry at a position, a comment) is made by the pure
-    editor, so that both backends write the same bytes. An engine call replaces this route
-    operation by operation."""
+    This and :func:`_through_pure` are where an edit the native engine does not make is made by
+    the pure editor, so that both backends write the same bytes: comment writes (``pure``), a
+    collection or tagged key at a position (``pure``), and styles on a value whose nodes no
+    path can name."""
     # Only the pure ``Prepared`` has ``hinted``.
-    if op in ("insert_entry", "set_comment") or hasattr(value, "hinted"):
-        return _through_pure(core, edit)
-    return edit(core.h)
+    if (pure or hasattr(value, "hinted")) and hasattr(core.h, "reload"):
+        # ``reload`` does the comparing for the twin.
+        return _through_pure(core, lambda twin: edit(twin, None))
+    return _change(core, edit)
 
 
-# How often an edit made outside the native handle is tried again because the document was
-# edited under it. Each new try needs another such edit, so only code that edits the document
-# every time it runs gets this far.
+def _within_size(core: _Core, value: Any) -> bool:
+    """Whether ``value``, however it is written, leaves the document within its size limit.
+
+    The engine writes a value without its styles when the styled text is refused, so near the
+    size limit a block scalar would come out quoted. The pure editor refuses it, as it should,
+    and so makes the edit there."""
+    most = core.limits.input_size
+    if most is None:
+        return True
+    with core.lock:
+        size = len(core.h.emit())
+    return size + _styles.rendered_bound(value, size) <= most
+
+
+# How often a read or an edit is tried again because the document was edited under it. Each new
+# try needs another such edit, so only code that edits the document every time it runs gets
+# this far.
 _TRIES = 8
 
 
@@ -266,10 +329,7 @@ def _through_pure(core: _Core, edit: Callable[[Any], Any]) -> Any:
         # A patch may follow, which tells by the version whether views are stale.
         if h.reload(twin.emit(), bool(twin.version()), edits):
             return result
-    raise YAMLError(
-        f"the document was edited during each of {_TRIES} tries to make this edit, "
-        "which was not made"
-    )
+    raise _overtaken("make this edit, which was not made")
 
 
 def _comment_text(value: Any, what: str) -> str:
@@ -323,6 +383,10 @@ class _Node:
 
     def _h(self) -> Any:
         core = self._core
+        # Code run between an edit and the note of it (a finalizer, a signal handler) finds
+        # the books behind the document: which items moved is not known yet, so no view is good.
+        if core.stamp[0] != core.version:
+            core.invalidate()
         if self._tick != core.tick and core.stale(self._d, self._path, self._tick):
             raise StaleViewError
         return core.h
@@ -376,10 +440,14 @@ class _Node:
             if self._kind() != "sequence":
                 raise TypeError("only a sequence can be sliced")
             return [self[i] for i in range(*key.indices(len(self)))]
-        with self._core.lock:
+
+        def read() -> Any:
             tick = self._core.tick
             path = self._keyed(key)[1]
             return self._view(path, tick)
+
+        with self._core.lock:
+            return _steady(self._core, read)
 
     def __setitem__(self, key: Any, value: Any) -> None:
         if isinstance(key, slice):
@@ -388,13 +456,13 @@ class _Node:
         with self._core.lock:
             path: tuple = ()
 
-            def edit(h: Any) -> bool:
+            def edit(h: Any, since: int | None) -> bool | None:
                 nonlocal path
                 path = self._keyed(key)[1]
-                return h.set(self._d, path, value)
+                return h.set(self._d, path, value, since)
 
             # True when the edit could move or replace a collection, which strands views.
-            if _write(self._core, "set", value, edit):
+            if _write(self._core, value, edit):
                 self._core.record(self._d, path)
 
     def set_comment(
@@ -429,51 +497,65 @@ class _Node:
             raise TypeError("set_comment needs eol= or above=")
         with self._core.lock:
 
-            def edit(h: Any) -> None:
-                h.set_comment(self._d, list(self._keyed(key)[1]), changes)
+            def edit(h: Any, since: int | None) -> bool | None:
+                return h.set_comment(self._d, list(self._keyed(key)[1]), changes, since)
 
-            _write(self._core, "set_comment", changes, edit)
+            _write(self._core, changes, edit, pure=True)
 
     def __delitem__(self, key: Any) -> None:
         if isinstance(key, slice):
             raise TypeError("slice deletion is not supported")
         with self._core.lock:
-            kind, path, h = self._keyed(key)
-            h.remove(self._d, path)
+            kind = ""
+            path: tuple[Any, ...] = ()
+
+            def edit(h: Any, since: int) -> bool | None:
+                nonlocal kind, path
+                kind, path, _ = self._keyed(key)
+                return h.remove(self._d, path, since)
+
+            _change(self._core, edit)
             if kind == "sequence":
                 self._core.record(self._d, self._path, int(path[-1]))
             self._core.record(self._d, path)
 
     def __len__(self) -> int:
         with self._core.lock:
-            return self._length(self._h())
+            return _steady(self._core, lambda: self._length(self._h()))
 
     def __iter__(self) -> Iterator[Any]:
-        with self._core.lock:
+        def read() -> Iterator[Any]:
             h = self._h()
             kind = self._kind()
             if kind == "mapping":
                 return iter(h.keys(self._d, list(self._path)))
             if kind == "sequence":
                 return self._items(self._length(h))
-        raise TypeError("a scalar is not iterable")
+            raise TypeError("a scalar is not iterable")
+
+        with self._core.lock:
+            return _steady(self._core, read)
 
     def _items(self, count: int) -> Iterator[Any]:
         # Each item is read under the lock after the view is checked again: another thread's edit
         # between two items must not be read through a stale position. A sequence that shrank
         # ends the loop, as a list would.
         for i in range(count):
-            with self._core.lock:
+
+            def read(i: int = i) -> Any:
                 tick = self._core.tick
                 self._h()
+                return self._view((*self._path, str(i)), tick)
+
+            with self._core.lock:
                 try:
-                    item = self._view((*self._path, str(i)), tick)
+                    item = _steady(self._core, read)
                 except IndexError:
                     return
             yield item
 
     def __contains__(self, key: Any) -> bool:
-        with self._core.lock:
+        def read() -> bool | None:
             kind = self._kind()
             h = self._h()
             if kind == "mapping":
@@ -483,9 +565,15 @@ class _Node:
                 except (KeyError, IndexError):
                     return False
                 return True
-        if kind == "sequence":
+            if kind == "sequence":
+                return None
+            raise TypeError("a scalar has no items")
+
+        with self._core.lock:
+            found = _steady(self._core, read)
+        if found is None:
             return any(v is key or v == key for v in self)
-        raise TypeError("a scalar has no items")
+        return found
 
     def __eq__(self, other: Any) -> Any:
         if isinstance(other, _Node):
@@ -513,11 +601,11 @@ class _Node:
     def to_python(self) -> Any:
         """The node as plain Python data, as ``loads`` would read it."""
         with self._core.lock:
-            return self._h().value(self._d, list(self._path))
+            return _steady(self._core, lambda: self._h().value(self._d, list(self._path)))
 
     def _info(self) -> tuple:
         with self._core.lock:
-            return self._h().info(self._d, list(self._path))
+            return _steady(self._core, lambda: self._h().info(self._d, list(self._path)))
 
     @property
     def style(self) -> str:
@@ -577,21 +665,23 @@ class MappingView(_Node, MutableMapping):
         if isinstance(index, bool) or not isinstance(index, int):
             raise TypeError(f"a position must be an integer, not {type(index).__name__}")
         key = _token(key)
-        value = _prepared(self._core, value, pure=True)
+        pure = isinstance(key, _PURE_KEYS)
+        value = _prepared(self._core, value, pure=pure)
         with self._core.lock:
 
-            def edit(h: Any) -> None:
+            def edit(h: Any, since: int | None) -> bool | None:
                 at = index
                 current = self._h()
                 if at < 0:
                     at = max(0, at + self._length(current))
-                h.insert_entry(self._d, list(self._path), min(at, sys.maxsize), key, value)
+                at = min(at, sys.maxsize)
+                return h.insert_entry(self._d, list(self._path), at, key, value, since)
 
-            _write(self._core, "insert_entry", value, edit)
+            _write(self._core, value, edit, pure=pure)
 
     def popitem(self) -> tuple[Any, Any]:
         with self._core.lock:
-            keys = self._h().keys(self._d, list(self._path))
+            keys = _steady(self._core, lambda: self._h().keys(self._d, list(self._path)))
             if not keys:
                 raise KeyError("popitem(): mapping is empty")
             key = keys[-1]
@@ -616,7 +706,7 @@ class SequenceView(_Node, MutableSequence):
 
     def clear(self) -> None:
         with self._core.lock:
-            for i in reversed(range(self._length(self._h()))):
+            for i in reversed(range(len(self))):
                 del self[i]
 
     def __eq__(self, other: Any) -> Any:
@@ -627,16 +717,16 @@ class SequenceView(_Node, MutableSequence):
         with self._core.lock:
             at = 0
 
-            def edit(h: Any) -> None:
+            def edit(h: Any, since: int | None) -> bool | None:
                 nonlocal at
                 at = index
                 current = self._h()
                 if at < 0:
                     at = max(0, at + self._length(current))
                 at = min(at, sys.maxsize)
-                h.insert(self._d, list(self._path), at, value)
+                return h.insert(self._d, list(self._path), at, value, since)
 
-            _write(self._core, "insert", value, edit)
+            _write(self._core, value, edit)
             # The items from `at` on moved, unless this went past the end (views cannot be
             # there).
             self._core.record(self._d, self._path, at)
@@ -647,11 +737,11 @@ class SequenceView(_Node, MutableSequence):
         value = _prepared(self._core, value)
         with self._core.lock:
 
-            def edit(h: Any) -> None:
+            def edit(h: Any, since: int | None) -> bool | None:
                 self._h()
-                h.insert(self._d, list(self._path), sys.maxsize, value)
+                return h.insert(self._d, list(self._path), sys.maxsize, value, since)
 
-            _write(self._core, "insert", value, edit)
+            _write(self._core, value, edit)
 
 
 _MAPPING_API = frozenset(
@@ -785,9 +875,12 @@ class Document(_Node):
             # text make it ambiguous, which is refused rather than answered with one of them.
             # What it finds is addressed by the keys' own values, so a view of it is stale when
             # exactly that key goes.
-            tick = self._core.tick
-            path = self._core.h.resolve(d, pointer)
-            return node._view(tuple(path), tick)
+            def read() -> Any:
+                tick = self._core.tick
+                path = self._core.h.resolve(d, pointer)
+                return node._view(tuple(path), tick)
+
+            return _steady(self._core, read)
 
     def locate(self, path: str | Sequence[Any], *, document: int | None = None) -> Location:
         """Where the node at ``path`` is in the text, scalars included.
@@ -818,6 +911,8 @@ class Document(_Node):
         with self._core.lock:
             if not 0 <= d < h.count():
                 raise IndexError("document index out of range")
+            # One walk down the document: a sequence step takes an index (a negative one counts
+            # from the end), a mapping step the exact key.
             if steps is None:
                 steps = list(h.resolve(d, path))
             # One walk down the document: a sequence step takes an index (a negative one counts
