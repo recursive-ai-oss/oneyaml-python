@@ -87,7 +87,7 @@ EDITS = [
     ("merge", "a: |\n  x", lambda d: d.merge_patch({"b": 1}), "a: |-\n  x\nb: 1",
      {"a": "x", "b": 1}),
     ("copy", "a: |\n  x", _patch({"op": "copy", "from": "/a", "path": "/b"}),
-     "a: |-\n  x\nb: x", {"a": "x", "b": "x"}),
+     "a: |-\n  x\nb: |-\n  x", {"a": "x", "b": "x"}),
     ("move", "a: |\n  x", _patch({"op": "move", "from": "/a", "path": "/b"}),
      "b: |-\n  x", {"b": "x"}),
     ("move keep", "- |2+\n  x\n- 1\n- |+\n  y",

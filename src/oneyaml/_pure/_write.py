@@ -90,16 +90,62 @@ def misread(s: str) -> bool:
     return s in ("<<", "=") or s.lower() in RESERVED or _NUMBERISH(s) is not None
 
 
+_FLOW_INDICATOR = re.compile(r"[][{},]").search
+_MARKER = re.compile(r"(?:---|\.\.\.)(?:[ \t]|$)").match
+
+
 def plain_misread(s: str) -> bool:
     """Whether ``s``, standing plain in a document, is a string that is ``misread``. An edit that
     puts text in its place may leave that plain too: the author already writes such text so."""
     return misread(s) and resolves_to_str(s)
 
 
-class KeptPlain(str):
-    """A string that stood plain where an edit takes it from, so it may stay plain."""
+def _plain_stands(token: str, flow: bool) -> bool:
+    """Whether a plain scalar taken from a document reads the same where it goes: flow style
+    gives its indicators a meaning, and at the root a marker ends the document."""
+    return not (flow and _FLOW_INDICATOR(token)) and not _MARKER(token)
 
-    __slots__ = ()
+
+class Source:
+    """A scalar that a copy or move takes along, with the text it is written as. It equals only
+    itself: two spellings of one string stay two, as keys too."""
+
+    __slots__ = ("block", "spelled", "style", "tag", "text", "token", "value")
+
+    def __init__(
+        self,
+        value: Any,
+        text: str,
+        style: str,
+        tag: str | None,
+        spelled: str,
+        token: str | None,
+        block: MovedBlock | None,
+    ) -> None:
+        self.value = value
+        self.text = text  # the string the scalar holds, before its tag or the schema reads it
+        self.style = style
+        self.tag = tag
+        self.spelled = spelled  # the tag as the document writes it
+        self.token = token  # None: more than one line
+        self.block = block  # a block scalar with its lines
+
+    def written(self, flow: bool, key: bool) -> tuple[str, str, str]:
+        """``(text without the tag, style, value text)`` on one line: as the source has it
+        where that works here."""
+        token = self.token
+        if token == "":
+            if self.tag is None:
+                return "null", ":", "null"
+            if not key:  # a key needs text: "!t:" would be one tag
+                return "", ":", ""
+        elif token is not None and (self.style != ":" or _plain_stands(token, flow)):
+            return token, self.style, self.text
+        hint = self.style if self.style in "'\"" else None
+        # A plain scalar may stay plain; a block scalar that cannot stay one is a string like
+        # any other.
+        plain = self.style == ":"
+        return scalar_inline(self.text, hint, flow, key, plain and self.tag is not None, plain)
 
 
 def plain_ok(s: str, flow: bool = False, key: bool = False, tagged: bool = False) -> bool:
@@ -159,6 +205,11 @@ def scalar_inline(
     if v is None:
         return "null", ":", "null"
     t = type(v)
+    if t is Source:
+        text, style, value = v.written(flow, key)
+        if v.spelled:
+            text = v.spelled + " " + text if text else v.spelled
+        return text, style, value
     if t is bool:
         s = "true" if v else "false"
         return s, ":", s
@@ -195,9 +246,7 @@ def scalar_inline(
             if single_ok(s):
                 return single_quoted(s), "'", s
             return double_quoted(s), '"', s
-        plain = plain_ok(s, flow, key, tagged) and (
-            tagged or kept or asked_plain or type(v) is KeptPlain or not misread(s)
-        )
+        plain = plain_ok(s, flow, key, tagged) and (tagged or kept or asked_plain or not misread(s))
         if type(hint) is tuple:  # from the siblings: which one counts depends on the string
             hint = hint[plain]
             if hint is not None:
@@ -336,6 +385,9 @@ class Layout:
 def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
     """A mapping key as text, and whether it needs the explicit ``? `` form (it is too long to
     be an implicit key)."""
+    if type(k) is Source:
+        text = scalar_inline(k, None, False, True)[0]
+        return text, len(text) > 1024
     if isinstance(k, Tagged) and isinstance(k.value, str):
         text = scalar_inline(k.value, lay.key_hint, False, True, True)[0]
         text = tag_text(k.tag) + " " + text  # the tag counts towards the length of the key
@@ -437,13 +489,16 @@ class MovedBlock(str):
     def keeps(self) -> bool:
         return "+" in self.indicator.split("#")[0]
 
-    def written(self, ci: int, par: int, nl: str) -> tuple[str, int]:
-        """The scalar under a parent at column ``par``, content at ``ci`` unless the header
-        says how deep it is, and the line breaks its value ends with."""
+    def indent(self, ci: int, par: int) -> int:
+        """The column of the content under a parent at column ``par``: ``ci`` unless the header
+        says how deep it is."""
         digit = next((c for c in self.indicator.split("#")[0] if c in "123456789"), None)
-        if digit:
-            ci = par + int(digit)
-        pad = " " * ci
+        return par + int(digit) if digit else ci
+
+    def written(self, ci: int, par: int, nl: str) -> tuple[str, int]:
+        """The scalar under a parent at column ``par``, and the line breaks its value ends
+        with."""
+        pad = " " * self.indent(ci, par)
         body = "".join(nl + (pad + line if line else "") for line in self.lines)
         return self.style + self.indicator + body, len(self) - len(self.rstrip("\n"))
 
@@ -537,6 +592,10 @@ def block_text(
             out.append(line + " " + (tag + " " if tag else "") + ("{}" if _is_map(x) else "[]"))
             continue
         styles: tuple[str, ...] = ()
+        if type(x) is Source and x.block is not None:
+            tag, x = x.spelled, x.block
+        elif type(x) is Source and x.style in "|>" and x.tag is None:
+            x = x.text  # no lines to take along: written as any other string
         if type(x) is MovedBlock:
             # The bytes are kept, unless a line that follows would become part of the value.
             ci = ind + (step if is_map else 2)

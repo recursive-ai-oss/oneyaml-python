@@ -300,6 +300,22 @@ NATIVE_DOCUMENT_DEVIATIONS.update(
                     "patch add under a tag",
                     "over a double-quoted one, the other plain",
                     "a tagged sibling does not",
+                    "copy an empty block scalar",
+                    "rename of such text",
+                    "move to another mapping",
+                    "move a collection to a new key",
+                    "a moved entry is no neighbour",
+                    "a moved entry is no neighbour in flow",
+                    "copy a tagged number",
+                    "copy a string tag",
+                    "copy an empty tagged value",
+                    "copy a number as spelled",
+                    "copy a null as spelled",
+                    "copy a tagged block scalar",
+                    "copy a block scalar over a value",
+                    "a block scalar into flow",
+                    "copy nested spellings",
+                    "copy under a declared tag handle",
                     "nor one tagged as a string",
                 ),
             ),
@@ -422,6 +438,23 @@ def _native_engine_deviation(item):
         return None  # a test over both backends has nothing to deviate from
     text = spec.params.get("text") if spec is not None else None
     return NATIVE_ENGINE_DEVIATIONS.get((item.originalname, text))
+
+
+# The engine writes a number that a copy or move takes along in its own spelling.
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        (test, case): "the native engine writes a copied number in its own spelling"
+        for test, case in (
+            ("test_copy_and_move_keep_a_number_past_a_double", "native-short"),
+            ("test_copy_and_move_keep_a_number_past_a_double", "native-signed"),
+            ("test_copy_and_move_keep_a_number_past_a_double", "native-point first"),
+            ("test_copy_and_move_keep_a_number_past_a_double", "native-leading zeros"),
+            ("test_copy_and_move_keep_a_number_past_a_double", "native-tiny"),
+            ("test_copy_and_move_keep_a_number_past_a_double", "native-tagged"),
+            ("test_copy_keeps_three_keys_apart", "native"),
+        )
+    }
+)
 
 
 def _mark_native_engine_deviations(items):

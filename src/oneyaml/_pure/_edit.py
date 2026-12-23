@@ -372,11 +372,11 @@ def moved_block(doc: Doc, r: int, value: str) -> str:
     # A clipped or kept scalar with no final line break ends the text. Where it goes a break
     # follows it, so there it is stripped.
     ended = breaks == 0 and chomp != "-"
-    if old is None or (chomp == "" and breaks > 1):
+    if (old is None and value) or (chomp == "" and breaks > 1):
         return value
     lines = []
     j = next_line(text, st)
-    end = scalar_extent(doc, r)
+    end = scalar_extent(doc, r) if old is not None else j  # no text: the header alone
     while j < end:
         k = line_end(text, j)
         line = text[j:k]
@@ -732,10 +732,13 @@ def _quotes(doc: Doc, rows: list[int], flow: bool, key: bool) -> Any:
     return None if nearest is None else (nearest, choice)
 
 
-def sibling_hint(doc: Doc, parent: int, before_row: int | None = None) -> tuple[Any, Any]:
+def sibling_hint(
+    doc: Doc, parent: int, before_row: int | None = None, leaving: int = -1
+) -> tuple[Any, Any]:
     """The quoting new strings take from the siblings in ``parent``, for its values and for its
     keys (see ``_quotes``). The entries nearest to the new one are looked at, those before
-    ``before_row`` first and then those from it on; a key and its value are one entry."""
+    ``before_row`` first and then those from it on; a key and its value are one entry. The entry
+    whose key is at row ``leaving`` is being moved away, and is not a neighbour."""
     if parent < 0:
         return None, None
     sz = doc.sz
@@ -747,7 +750,9 @@ def sibling_hint(doc: Doc, parent: int, before_row: int | None = None) -> tuple[
     after: list[tuple[int, int]] = []
     while j < end:
         v = j + sz[j] if is_map else j
-        if before_row is None or v < before_row:
+        if j == leaving:
+            pass
+        elif before_row is None or v < before_row:
             before.append((j, v))
         else:
             after.append((j, v))
@@ -809,7 +814,9 @@ def doc_step(doc: Doc, parent: int, anc: list[int]) -> int:
     return 2
 
 
-def make_layout(doc: Doc, parent: int, anc: list[int], before_row: int | None = None) -> W.Layout:
+def make_layout(
+    doc: Doc, parent: int, anc: list[int], before_row: int | None = None, leaving: int = -1
+) -> W.Layout:
     """The layout for new block text inside collection ``parent``."""
     text = doc.text
     step = None
@@ -833,7 +840,7 @@ def make_layout(doc: Doc, parent: int, anc: list[int], before_row: int | None = 
         step = doc_step(doc, parent, anc)
     if seq_off is None or seq_off < 0:
         seq_off = step
-    hint, key_hint = sibling_hint(doc, parent, before_row)
+    hint, key_hint = sibling_hint(doc, parent, before_row, leaving)
     near = doc.en[parent] if parent >= 0 else 0
     return W.Layout(step, seq_off, doc_break(doc, near), hint, key_hint)
 
@@ -976,11 +983,15 @@ def replace_value(doc: Doc, loc: Loc, value: Any, keep_tag: bool = False) -> Non
     check_anchors_free(doc, r, r + doc.sz[r], r)
     tv = value
     new_tag: str | None = None
-    if isinstance(value, Tagged):
+    source = value if type(value) is W.Source else None
+    if source is not None:  # copied or moved: checked as its value, written as it was
+        tv = source.value
+        new_tag = source.tag
+    elif isinstance(value, Tagged):
         new_tag = value.tag
         tv = value.value
     is_bytes = isinstance(tv, (bytes, bytearray, memoryview))
-    if is_bytes:
+    if is_bytes and source is None:
         new_tag = _YAML + "binary"
     old_tag = doc.tag[r]
     keep_old = keep_tag or (new_tag is None and tag_survives(old_tag, tv))
@@ -989,10 +1000,11 @@ def replace_value(doc: Doc, loc: Loc, value: Any, keep_tag: bool = False) -> Non
         keep_old = old_tag == "!" or old_tag.startswith(_YAML)
     row_tag = old_tag if keep_old else new_tag
     anchor = doc.anc[r]
-    if tv is None and new_tag is None and _is_null(doc, r):
+    if tv is None and new_tag is None and _is_null(doc, r) and not (source and source.token):
         return  # an existing null keeps its spelling
     if new_tag is not None:
-        pr = ("&" + anchor + " " if anchor else "") + W.tag_text(new_tag) + " "
+        spelled = source.spelled if source else W.tag_text(new_tag)
+        pr = ("&" + anchor + " " if anchor else "") + spelled + " "
     else:
         pr = props_text(doc, r, keep_old)
     slot_kind, ind_end = _slot(doc, loc)
@@ -1002,6 +1014,8 @@ def replace_value(doc: Doc, loc: Loc, value: Any, keep_tag: bool = False) -> Non
     else:
         # A tag the caller gives says what the text is; one that stays changes nothing.
         given = new_tag is not None
+        if source is not None:
+            tv, is_bytes = source, False
         _put_inline(
             doc, loc, tv, coll, is_bytes, pr, anchor, row_tag, given, slot_kind, ind_end, pflow
         )
@@ -1085,6 +1099,10 @@ def _put_inline(
     wants_block = wants_block and (slot_kind != "map" or ind_end >= 0)
     if wants_block and _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end):
         return
+    block = tv.block if type(tv) is W.Source and not pflow else None
+    fits = block is not None and (slot_kind != "map" or ind_end >= 0)
+    if fits and _put_block(doc, loc, block, pr, anchor, row_tag, slot_kind, ind_end):
+        return
     if is_empty_coll:
         content = "[]" if isinstance(tv, (list, tuple)) else "{}"
         style = "f"
@@ -1096,6 +1114,10 @@ def _put_inline(
         content = base64.b64encode(bytes(tv)).decode("ascii")
         style = ":"
         valtext = content
+    elif type(tv) is W.Source:
+        content, style, valtext = tv.written(pflow, False)
+        if not content:
+            pr = pr.rstrip()  # an empty value: nothing stands behind its tag
     else:
         if type(tv) is StyledStr:
             pass  # the wrapper says how; a block style that did not fit is double-quoted
@@ -1145,8 +1167,8 @@ def _put_inline(
 
 
 def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
-    """Write ``tv``, a string hinted as a block scalar, where the node is; False when no block
-    style can hold it there."""
+    """Write ``tv``, a string hinted as a block scalar or one taken along with its lines, where
+    the node is; False when no block style can hold it there."""
     r = loc.row
     text = doc.text
     k = doc.kind[r]
@@ -1179,23 +1201,32 @@ def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
         b += len(tail)
     if tail and tail[0] not in " \t":
         tail = " " + tail
+    moved = type(tv) is W.MovedBlock
+    if moved:
+        ci = tv.indent(ci, par)
     after = comes_after(text, b)
     if after is not None and after >= ci:
         return False  # the comment below would be read as content
-    for style in W.block_styles(tv.hint):
-        res = W.block_scalar(tv, style, ci, nl, chomp, par, False, _largest(doc))
+    for style in (tv.style,) if moved else W.block_styles(tv.hint):
+        if moved:
+            res = tv.written(ci, par, nl)
+        else:
+            res = W.block_scalar(tv, style, ci, nl, chomp, par, False, _largest(doc))
         if res is None:
             continue
         body, t = res
         unbuilt = type(body) is W.Unbuilt
         header, brk, rest = body.partition(nl)
         body = header + tail + brk + rest
-        if header.endswith("+"):
+        if tv.keeps() if moved else header.endswith("+"):
             extra = t - following_breaks(text, b)
             if extra < 0:
                 continue  # blank lines that follow would become part of the value
             body += nl * extra
-        if b > a and text[b - 1] in "\r\n" and not body.endswith(("\r", "\n")):
+        broken = b > a and text[b - 1] in "\r\n"
+        # A moved scalar may end with a line break at a place where the text does not.
+        broken = broken or (moved and t > 0 and b >= len(text))
+        if broken and not body.endswith(("\r", "\n")):
             body += nl  # the old text ended with its line break: give it back
         ps_new = a + len(prefix)
         st_new = ps_new + len(pr)
@@ -1494,7 +1525,9 @@ def entry_end(doc: Doc, key: int, val: int, key_col: int, after_scalar: bool = F
     return b
 
 
-def insert_member(doc: Doc, loc: Loc, key: str, value: Any, by_text: bool = True) -> None:
+def insert_member(
+    doc: Doc, loc: Loc, key: str, value: Any, by_text: bool = True, leaving: int = -1
+) -> None:
     """Add ``key: value`` at the end of the mapping at ``loc``. A key that reads as ``key`` is
     replaced, matched by its text as a pointer does; with ``by_text`` off the caller has
     already looked for the exact key and found none (a key with a local tag is another key)."""
@@ -1517,12 +1550,12 @@ def insert_member(doc: Doc, loc: Loc, key: str, value: Any, by_text: bool = True
     if doc.sty[p] == "p":
         _braces_for_pair(doc, p, loc.anc)
     if doc.sty[p] == "f":
-        _insert_flow(doc, p, anc, None, key, value)
+        _insert_flow(doc, p, anc, None, key, value, leaving)
         return
     ents = members(doc, p)
     lk, lv = ents[-1]
     kcol = col(text, entry_start(doc, lk))
-    lay = make_layout(doc, p, anc, None)
+    lay = make_layout(doc, p, anc, None, leaving)
     pos = entry_end(doc, lk, lv, kcol, True)
     at_end_no_break = pos >= len(text) and (not text or text[-1] not in "\r\n")
     snippet, fol = new_block(doc, {key: value}, kcol, lay, False, pos, 0 if at_end_no_break else 1)
@@ -1589,7 +1622,9 @@ def _bare_mark(doc: Doc, kid: int, is_map: bool) -> bool:
     return doc.st[kid] == doc.en[kid] == end and doc.text[end - 1] == "?"
 
 
-def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, value: Any) -> None:
+def _insert_flow(
+    doc: Doc, p: int, anc: list[int], index: int | None, key: Any, value: Any, leaving: int = -1
+) -> None:
     """Add a member or item to a flow collection at ``index`` (None: the end)."""
     is_map = doc.kind[p] == K_MAP
     before_row = None
@@ -1598,7 +1633,7 @@ def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, 
             if i == index:
                 before_row = entry[0] if is_map else entry
                 break
-    hint, key_hint = sibling_hint(doc, p, before_row)
+    hint, key_hint = sibling_hint(doc, p, before_row, leaving)
     if W.is_collection(value):
         hint = None  # a new collection's strings are not its siblings' kind
     if is_map:

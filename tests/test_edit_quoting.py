@@ -120,11 +120,11 @@ CASES = {
     "over a block scalar": ("a: |-\n  yes\n", put("a", "no"), "a: |-\n  no\n"),
     "a non-string": ("a: yes\n", put("a", 12), "a: 12\n"),
     "a tagged value": ("a: x\n", put("a", Tagged("!t", "no")), "a: !t no\n"),
-    # A rename follows the rule with the old key as the old value.
+    # The target of a move is a new key, also when the move stays inside one mapping.
     "rename of such text": (
         "yes: 1\n",
         patch(op("move", "/no", **{"from": "/yes"})),
-        "no: 1\n",
+        "'no': 1\n",
     ),
     "rename": ("a: 1\n", patch(op("move", "/no", **{"from": "/a"})), "'no': 1\n"),
     "rename of a quoted key": (
@@ -132,10 +132,10 @@ CASES = {
         patch(op("move", "/no", **{"from": "/yes"})),
         "'no': 1\n",
     ),
-    "move keeps a plain key": (
+    "move to another mapping": (
         "no: 1\nm:\n  z: 2\n",
         patch(op("move", "/m/no", **{"from": "/no"})),
-        "m:\n  z: 2\n  no: 1\n",
+        "m:\n  z: 2\n  'no': 1\n",
     ),
     "copy to a new key": (
         "a: 1\n",
@@ -159,6 +159,91 @@ CASES = {
         "a: {no: on, q: '12:30'}\nb: x\n",
         patch(op("copy", "/b", **{"from": "/a"})),
         "a: {no: on, q: '12:30'}\nb:\n  no: on\n  q: '12:30'\n",
+    ),
+    # What is copied or moved is written as it was.
+    "copy a plain URL into flow": (
+        "a: http://x\nb: [1]\n",
+        patch(op("copy", "/b/0", **{"from": "/a"})),
+        "a: http://x\nb: [http://x, 1]\n",
+    ),
+    "copy an empty block scalar": (
+        "a: >-\nz: 1\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: >-\nz: 1\nb: >-\n",
+    ),
+    "move a collection to a new key": (
+        'yes: {"on": 1}\n',
+        patch(op("move", "/on", **{"from": "/yes"})),
+        "'on':\n  \"on\": 1\n",
+    ),
+    "a moved entry is no neighbour": (
+        'c: 2\n"a": 1\n',
+        patch(op("move", "/no", **{"from": "/a"})),
+        "c: 2\n'no': 1\n",
+    ),
+    "a moved entry is no neighbour in flow": (
+        '{c: 2, "a": 1}\n',
+        patch(op("move", "/no", **{"from": "/a"})),
+        "{c: 2, 'no': 1}\n",
+    ),
+    "copy under a custom tag": (
+        "a: !t yes\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: !t yes\nb: !t yes\n",
+    ),
+    "copy a tagged number": (
+        "a: !Square 2.0\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: !Square 2.0\nb: !Square 2.0\n",
+    ),
+    "copy a string tag": (
+        "a: !!str 1\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: !!str 1\nb: !!str 1\n",
+    ),
+    "copy an empty tagged value": (
+        "a: !t\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: !t\nb: !t\n",
+    ),
+    "copy a number as spelled": (
+        "a: 0x1F\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: 0x1F\nb: 0x1F\n",
+    ),
+    "copy a null as spelled": (
+        "a: ~\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: ~\nb: ~\n",
+    ),
+    "copy a tagged block scalar": (
+        "a: !t |-\n  no\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: !t |-\n  no\nb: !t |-\n  no\n",
+    ),
+    "copy a block scalar over a value": (
+        "a: |-\n  no\nb: 1\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "a: |-\n  no\nb: |-\n  no\n",
+    ),
+    "a block scalar into flow": (
+        'a:\n  "k": !t 0x1F\n  n: |-\n    no\nb: [1]\n',
+        patch(op("copy", "/b/0", **{"from": "/a"})),
+        'a:\n  "k": !t 0x1F\n  n: |-\n    no\nb: [{"k": !t 0x1F, n: \'no\'}, 1]\n',
+    ),
+    "copy nested spellings": (
+        "a: {\"no\": 'on', n: {on: \"off\", z: !t 1.50, 'y': [yes, \"yes\", 'yes']}}\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        (
+            "a: {\"no\": 'on', n: {on: \"off\", z: !t 1.50, 'y': [yes, \"yes\", 'yes']}}\n"
+            "b:\n  \"no\": 'on'\n  n:\n    on: \"off\"\n    z: !t 1.50\n    'y':\n"
+            "      - yes\n      - \"yes\"\n      - 'yes'\n"
+        ),
+    ),
+    "copy under a declared tag handle": (
+        "%TAG !e! tag:e,2000:\n---\na: !e!x yes\n",
+        patch(op("copy", "/b", **{"from": "/a"})),
+        "%TAG !e! tag:e,2000:\n---\na: !e!x yes\nb: !<tag:e,2000:x> yes\n",
     ),
 }
 

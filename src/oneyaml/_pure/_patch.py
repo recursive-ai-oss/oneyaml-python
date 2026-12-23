@@ -10,15 +10,18 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote
 
-from .._styles import styled
 from .._types import Tagged
 from . import _edit as E
 from . import _tree as T
 from . import _write as W
-from ._tree import K_ALIAS, K_MAP, K_SCALAR, K_SEQ, Doc
+from ._tree import K_ALIAS, K_MAP, K_SEQ, Doc
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
+# The tags and anchors before a node, with the comments between them left out.
+_PROPERTY = re.compile(r"#[^\r\n]*|(\S+)").finditer
+_YAML = "tag:yaml.org,2002:"
 _OPS = ("add", "remove", "replace", "move", "copy", "test")
 
 
@@ -163,7 +166,7 @@ class Patcher:
 
     # ---- the operations ------------------------------------------------------------------
 
-    def add(self, tokens: list[str], value: Any, hint_row: int | None = None) -> None:
+    def add(self, tokens: list[str], value: Any, leaving: int = -1) -> None:
         doc = self.doc
         if not tokens:
             self.replace([], value)
@@ -177,7 +180,7 @@ class Patcher:
             raise E.refuse("refused-alias", "cannot add below an alias")
         last = tokens[-1]
         if k == K_MAP:
-            E.insert_member(doc, ploc, last, value)
+            E.insert_member(doc, ploc, last, value, leaving=leaving)
         elif k == K_SEQ:
             if last == "-":
                 E.insert_item(doc, ploc, None, value)
@@ -219,24 +222,6 @@ class Patcher:
             raise E.refuse("refused-alias", "the path goes through an alias")
         self.charge(loc)
         value = T.value_of(doc, loc.row, self.limits, read=_as_written)
-        r = loc.row
-        if doc.kind[r] == K_SCALAR and doc.sty[r] in "|>":
-            if type(value) is Tagged:
-                value = Tagged(value.tag, E.moved_block(doc, r, value.value))
-            elif isinstance(value, str):
-                value = E.moved_block(doc, r, value)
-        # A move to another key renames it: a new name may stay plain where the old one, such
-        # text too, was.
-        key = loc.key
-        if (
-            dst
-            and key >= 0
-            and doc.kind[key] == K_SCALAR
-            and doc.sty[key] == ":"
-            and doc.tag[key] is None
-            and W.plain_misread(doc.val[key])
-        ):
-            dst = [*dst[:-1], W.KeptPlain(dst[-1])]
         first = loc.key if loc.key >= 0 else loc.row
         E.check_anchors_free(doc, first, loc.row + doc.sz[loc.row], None)
         # both parents mappings, and the destination not above the source: write first, so the
@@ -249,7 +234,8 @@ class Patcher:
             and self._parent_is_map(dst)
         )
         if both_maps:
-            self.add(dst, value)
+            # The entry that is leaving is no neighbour of the new one.
+            self.add(dst, value, loc.key)
             self.remove(src)
         else:
             self.remove(src)
@@ -322,13 +308,43 @@ class Patcher:
 
 
 def _as_written(doc: Doc, r: int, cap: int | None, wide: dict) -> Any:
-    """``exact_scalar`` for what a copy or move takes along: a string that a reader could take
-    for something else is written again in the style it had."""
+    """``exact_scalar`` for what a copy or move takes along: it is written with the quotes,
+    tag and spelling it has."""
     value = T.exact_scalar(doc, r, cap, wide)
-    style = doc.sty[r]
-    if type(value) is str and doc.tag[r] is None and style in (":", "'", '"') and W.misread(value):
-        return W.KeptPlain(value) if style == ":" else styled(value, style)
-    return value
+    if type(value) is Tagged:
+        value = value.value
+    style, tag, text = doc.sty[r], doc.tag[r], doc.val[r]
+    spelled = ""
+    if tag is not None:
+        props = doc.text[doc.ps[r] : doc.st[r]]
+        found = (m[1] for m in _PROPERTY(props) if m[1] and m[1].startswith("!"))
+        spelled = next(found, "")
+        # New text is read without the directives of the document: a handle they declare or
+        # redefine is written out in full.
+        if not _reads_alone(spelled, tag):
+            spelled = W.tag_text(tag)
+    token = block = None
+    if style in "|>":
+        moved = E.moved_block(doc, r, text)
+        block = moved if type(moved) is W.MovedBlock else None
+    else:
+        token = doc.text[doc.st[r] : doc.en[r]]
+        if "\n" in token or "\r" in token:
+            token = None
+    return W.Source(value, text, style, tag, spelled, token, block)
+
+
+def _reads_alone(spelled: str, tag: str) -> bool:
+    """Whether ``spelled`` names ``tag`` where no directive says what it stands for."""
+    if spelled.startswith("!<"):
+        return True
+    if spelled.startswith("!!"):
+        prefix, name = _YAML, spelled[2:]
+    elif spelled.startswith("!") and "!" not in spelled[1:]:
+        prefix, name = "!", spelled[1:]
+    else:
+        return False
+    return tag in (prefix + name, prefix + unquote(name))
 
 
 def check_op(i: int, op: Any) -> tuple[str, dict]:

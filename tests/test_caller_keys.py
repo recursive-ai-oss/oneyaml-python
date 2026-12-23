@@ -71,29 +71,30 @@ def test_a_document_inside_a_value(api):
 
 
 @pytest.mark.parametrize(
-    "written, canonical",
+    "written",
     [
-        ("1e400", "1.0e+400"),
-        ("-1.50E+400", "-1.5e+400"),
-        (".0015e403", "1.5e+400"),
-        ("00012e400", "1.2e+401"),
-        ("-12.30e-400", "-1.23e-399"),
-        ("!!float 1" + "0" * 400, "1.0e+400"),
+        "1e400",
+        "-1.50E+400",
+        ".0015e403",
+        "00012e400",
+        "-12.30e-400",
+        "!!float 1" + "0" * 400,
     ],
+    ids=["short", "signed", "point first", "leading zeros", "tiny", "tagged"],
 )
-def test_copy_and_move_keep_a_number_past_a_double(api, written, canonical):
+def test_copy_and_move_keep_a_number_past_a_double(api, written):
     doc = parse(f"m: {{{written}: [{written}]}}\n")
     doc.patch([{"op": "copy", "from": "/m", "path": "/c"}])
-    assert str(doc).endswith(f"c:\n  {canonical}:\n    - {canonical}\n")
+    assert str(doc).endswith(f"c:\n  {written}:\n    - {written}\n")
     doc = parse(f"m:\n  k: {{{written}: 1}}\n")
     doc.patch([{"op": "move", "from": "/m/k", "path": "/n"}])
-    assert f"{canonical}: 1" in str(doc) or str(doc).endswith(f"n: {{{written}: 1}}\n")
+    assert f"{written}: 1" in str(doc)
 
 
 def test_copy_keeps_three_keys_apart(api):
     doc = parse("m: {1e400: a, 2e400: b, .inf: c}\n")
     doc.patch([{"op": "copy", "from": "/m", "path": "/w"}])
-    assert str(doc).endswith("w:\n  1.0e+400: a\n  2.0e+400: b\n  .inf: c\n")
+    assert str(doc).endswith("w:\n  1e400: a\n  2e400: b\n  .inf: c\n")
 
 
 @pytest.mark.parametrize(
