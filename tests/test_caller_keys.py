@@ -92,8 +92,8 @@ def test_copy_and_move_keep_a_number_past_a_double(api, written, canonical):
 
 def test_copy_keeps_three_keys_apart(api):
     doc = parse("m: {1e400: a, 2e400: b, .inf: c}\n")
-    doc.patch([{"op": "copy", "from": "/m", "path": "/n"}])
-    assert str(doc).endswith("n:\n  1.0e+400: a\n  2.0e+400: b\n  .inf: c\n")
+    doc.patch([{"op": "copy", "from": "/m", "path": "/w"}])
+    assert str(doc).endswith("w:\n  1.0e+400: a\n  2.0e+400: b\n  .inf: c\n")
 
 
 @pytest.mark.parametrize(

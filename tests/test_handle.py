@@ -202,8 +202,8 @@ def test_set_changes_only_the_value(parse):
 
 
 def test_set_a_collection_in_block_style(parse):
-    out = emit_of(parse, "a: 1\nb: 2\n", lambda h: h.set(0, ["a"], {"x": [1, 2], "y": "z"}))
-    assert out == "a:\n  x:\n    - 1\n    - 2\n  y: z\nb: 2\n"
+    out = emit_of(parse, "a: 1\nb: 2\n", lambda h: h.set(0, ["a"], {"x": [1, 2], "q": "z"}))
+    assert out == "a:\n  x:\n    - 1\n    - 2\n  q: z\nb: 2\n"
 
 
 def test_set_and_insert_keep_the_line_break_style(parse):
@@ -218,20 +218,20 @@ def test_set_and_insert_keep_the_line_break_style(parse):
 def test_insert_member_and_item(parse):
     h = parse("a: 1\nl:\n  - x\n")
     h.set(0, ["b"], 2)  # a new key
-    h.insert(0, ["l"], 1, "y")
+    h.insert(0, ["l"], 1, "q")
     h.insert(0, ["l"], 0, "w")
     h.insert(0, ["l"], 99, "end")  # past the end appends
-    assert h.emit() == b"a: 1\nl:\n  - w\n  - x\n  - y\n  - end\nb: 2\n"
+    assert h.emit() == b"a: 1\nl:\n  - w\n  - x\n  - q\n  - end\nb: 2\n"
 
 
 def test_insert_into_flow_and_empty_collections(parse):
     h = parse("a: {x: 1}\nb: [1]\nc: []\nd: {}\n")
-    h.set(0, ["a", "y"], 2)
+    h.set(0, ["a", "q"], 2)
     h.insert(0, ["b"], 9, 2)
     h.insert(0, ["c"], 0, "k")
     h.set(0, ["d", "z"], 1)
-    assert h.value(0, []) == {"a": {"x": 1, "y": 2}, "b": [1, 2], "c": ["k"], "d": {"z": 1}}
-    assert h.emit().startswith(b"a: {x: 1, y: 2}\nb: [1, 2]\n")
+    assert h.value(0, []) == {"a": {"x": 1, "q": 2}, "b": [1, 2], "c": ["k"], "d": {"z": 1}}
+    assert h.emit().startswith(b"a: {x: 1, q: 2}\nb: [1, 2]\n")
 
 
 def test_remove(parse):

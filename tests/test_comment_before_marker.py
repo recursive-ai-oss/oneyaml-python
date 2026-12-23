@@ -39,7 +39,7 @@ def _apply(text, shape, backend, op, which):
             case "insert-first":
                 target.insert(0, "z")
             case "add-key":
-                view["n"] = 1
+                view["w"] = 1
             case "remove":
                 del view["k"]
             case "replace":
@@ -58,7 +58,7 @@ def _apply(text, shape, backend, op, which):
             case "patch-remove":
                 doc.patch([{"op": "remove", "path": "/k"}], document=which)
             case "merge-patch":
-                doc.merge_patch({"n": 1}, document=which)
+                doc.merge_patch({"w": 1}, document=which)
     except YAMLError as err:
         return ("error", type(err).__name__, err.category)
     except (KeyError, IndexError, TypeError) as err:
@@ -121,6 +121,6 @@ def test_an_edit_stays_above_the_comment_and_a_removal_leaves_it():
         )
         assert (
             _apply(text, "sequence", backend, "add-key", 0)[1]
-            == "k:\n  - a\nn: 1\n  # note\n---\nx: 1\n"
+            == "k:\n  - a\nw: 1\n  # note\n---\nx: 1\n"
         )
         assert _apply(text, "sequence", backend, "remove", 0)[1] == "{}\n  # note\n---\nx: 1\n"

@@ -29,27 +29,27 @@ def patched(text, op, source, target):
 @pytest.mark.parametrize(
     "text, expected",
     [
-        ("a: |+\n  v\n\nz: 1\n", "z: 1\nn: |+\n  v\n\n"),
-        ("a: |2\n   a\n   \n", "n: |2\n   a\n   \n"),
-        ("a: !t |\n  v\nz: 1\n", "z: 1\nn: !t |\n  v\n"),
+        ("a: |+\n  v\n\nz: 1\n", "z: 1\nw: |+\n  v\n\n"),
+        ("a: |2\n   a\n   \n", "w: |2\n   a\n   \n"),
+        ("a: !t |\n  v\nz: 1\n", "z: 1\nw: !t |\n  v\n"),
     ],
 )
 def test_a_moved_block_scalar_keeps_its_bytes(api, text, expected):
-    assert patched(text, "move", "/a", "/n") == expected
+    assert patched(text, "move", "/a", "/w") == expected
 
 
 @pytest.mark.parametrize(
     "text, expected",
     [
-        ("a: |-\n  v\nz: 1\n", "z: 1\nn: |-\n  v\n"),
-        ("a: >\n  v w\n  x\nz: 1\n", "z: 1\nn: >\n  v w\n  x\n"),
-        ("a: | # why\n  v\nz: 1\n", "z: 1\nn: | # why\n  v\n"),
-        ("a: |2\n  v\nz: 1\n", "z: 1\nn: |2\n  v\n"),
+        ("a: |-\n  v\nz: 1\n", "z: 1\nw: |-\n  v\n"),
+        ("a: >\n  v w\n  x\nz: 1\n", "z: 1\nw: >\n  v w\n  x\n"),
+        ("a: | # why\n  v\nz: 1\n", "z: 1\nw: | # why\n  v\n"),
+        ("a: |2\n  v\nz: 1\n", "z: 1\nw: |2\n  v\n"),
     ],
 )
 def test_a_moved_block_scalar_keeps_its_header(api, request, text, expected):
     native_differs(api, request, "the native engine writes a moved block scalar anew")
-    assert patched(text, "move", "/a", "/n") == expected
+    assert patched(text, "move", "/a", "/w") == expected
 
 
 def test_a_moved_block_scalar_that_would_take_in_a_line_is_quoted(api, request):

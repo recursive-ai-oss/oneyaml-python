@@ -39,6 +39,13 @@ _DQ_NAMES = {
     "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r", "\0": "\\0",
     "\x07": "\\a", "\x08": "\\b", "\x0b": "\\v", "\x0c": "\\f", "\x1b": "\\e",
 }  # fmt: skip
+# Words that read as null, a boolean (either schema) or a 1.1 value; compared in lower case.
+RESERVED = frozenset(("y", "n", "yes", "no", "true", "false", "on", "off", "null", "~"))
+# Scalars that begin like a number (after signs, dots and underscores) and use only the
+# characters numbers, timestamps and their variants use, or an infinity or nan.
+_NUMBERISH = re.compile(
+    r"[-+._]*[0-9][-+_.:,0-9a-fA-FxXoOTtZz ]*\Z|[-+]*\.(?:[iI][nN][fF]|[nN][aA][nN])"
+).match
 _BLOCK_BAD = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]")
 
 
@@ -74,6 +81,25 @@ def resolves_to_str(s: str) -> bool:
     if c in WORD_START or not c:
         return s not in KEYWORDS
     return True
+
+
+def misread(s: str) -> bool:
+    """Whether some reader takes the plain scalar ``s`` for something other than this string: a
+    YAML 1.1 reader, or a common one that accepts more forms than either schema. A string that
+    is written new, by a dump or by an edit, is quoted then."""
+    return s in ("<<", "=") or s.lower() in RESERVED or _NUMBERISH(s) is not None
+
+
+def plain_misread(s: str) -> bool:
+    """Whether ``s``, standing plain in a document, is a string that is ``misread``. An edit that
+    puts text in its place may leave that plain too: the author already writes such text so."""
+    return misread(s) and resolves_to_str(s)
+
+
+class KeptPlain(str):
+    """A string that stood plain where an edit takes it from, so it may stay plain."""
+
+    __slots__ = ()
 
 
 def plain_ok(s: str, flow: bool = False, key: bool = False, tagged: bool = False) -> bool:
@@ -117,11 +143,19 @@ def float_text(v: float) -> str:
 
 
 def scalar_inline(
-    v: Any, hint: str | None = None, flow: bool = False, key: bool = False, tagged: bool = False
+    v: Any,
+    hint: Any = None,
+    flow: bool = False,
+    key: bool = False,
+    tagged: bool = False,
+    kept: bool = False,
 ) -> tuple[str, str, str]:
     """``(text, style, value text)`` of a scalar written on one line.
 
-    ``hint`` is the style the surroundings use for strings (``:`` ``'`` ``"``)."""
+    ``hint`` is the style the surroundings use for strings (``:`` ``'`` ``"``), or a pair of them:
+    for a string that must be quoted, and for one that could be plain. A string that is
+    ``misread`` is quoted unless a tag says what it is, the caller asked for it plain, or it is
+    ``kept`` plain: it takes the place of such a string."""
     if v is None:
         return "null", ":", "null"
     t = type(v)
@@ -149,7 +183,10 @@ def scalar_inline(
     if isinstance(v, str):
         # Exactly a str: what is read back must not be the caller's or our own subclass.
         s = str.__add__(v, "")
+        # Asked for by the caller: plain wherever it reads back, as dumps writes it.
+        asked_plain = False
         if type(v) is StyledStr:
+            asked_plain = v.hint == ":"
             # A block style cannot be written on one line: double quotes hold anything.
             hint = '"' if v.hint in '"|>' else ("'" if v.hint == "'" else None)
         if hint == '"':
@@ -158,7 +195,14 @@ def scalar_inline(
             if single_ok(s):
                 return single_quoted(s), "'", s
             return double_quoted(s), '"', s
-        if plain_ok(s, flow, key, tagged):
+        plain = plain_ok(s, flow, key, tagged) and (
+            tagged or kept or asked_plain or type(v) is KeptPlain or not misread(s)
+        )
+        if type(hint) is tuple:  # from the siblings: which one counts depends on the string
+            hint = hint[plain]
+            if hint is not None:
+                return scalar_inline(s, hint, flow, key, tagged)
+        if plain:
             return s, ":", s
         if single_ok(s):
             return single_quoted(s), "'", s
@@ -279,8 +323,8 @@ class Layout:
         step: int = 2,
         seq_off: int | None = None,
         nl: str = "\n",
-        hint: str | None = None,
-        key_hint: str | None = None,
+        hint: Any = None,
+        key_hint: Any = None,
     ) -> None:
         self.step = step
         self.seq_off = step if seq_off is None else seq_off
@@ -308,7 +352,7 @@ def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
     raise TypeError(f"cannot write a {type(k).__name__} as a mapping key")
 
 
-def flow_text(v: Any, hint: str | None = None) -> str:
+def flow_text(v: Any, hint: Any = None) -> str:
     """A value in flow style on one line."""
     out: list[str] = []
     # Work items: strings are output as they are; ("v", value) are still to be written; a
@@ -354,7 +398,7 @@ def flow_text(v: Any, hint: str | None = None) -> str:
     return "".join(out)
 
 
-def _flow_map_items(seq: list[Any], hint: str | None) -> list[Any]:
+def _flow_map_items(seq: list[Any], hint: Any) -> list[Any]:
     out: list[Any] = []
     for w in seq:
         if type(w) is tuple and w[0] == "k":

@@ -12,13 +12,13 @@ from oneyaml import YAMLError
 @pytest.mark.parametrize(
     ("text", "path", "value", "expected"),
     [
-        ("k:\n- a\n", "n", ["x"], "k:\n- a\nn:\n- x\n"),
-        ("k:\n- a\nm: 1\n", "n", ["x", "y"], "k:\n- a\nm: 1\nn:\n- x\n- y\n"),
+        ("k:\n- a\n", "w", ["x"], "k:\n- a\nw:\n- x\n"),
+        ("k:\n- a\nm: 1\n", "w", ["x", "z"], "k:\n- a\nm: 1\nw:\n- x\n- z\n"),
         # nested deeper: the sequence inside the new mapping copies the sibling too
-        ("k:\n- a\n", "n", {"m": ["x"]}, "k:\n- a\nn:\n  m:\n  - x\n"),
+        ("k:\n- a\n", "w", {"m": ["x"]}, "k:\n- a\nw:\n  m:\n  - x\n"),
         # no sibling sequence: the block step applies
-        ("k:\n    m: 1\n", "n", ["x"], "k:\n    m: 1\nn:\n    - x\n"),
-        ("k: 1\n", "n", ["x"], "k: 1\nn:\n  - x\n"),
+        ("k:\n    m: 1\n", "w", ["x"], "k:\n    m: 1\nw:\n    - x\n"),
+        ("k: 1\n", "w", ["x"], "k: 1\nw:\n  - x\n"),
     ],
 )
 def test_a_new_sequence_copies_a_sibling_sequence_indent(api, text, path, value, expected):
@@ -46,8 +46,8 @@ def _expected_value(text, path, value):
 
 def test_a_new_sequence_copies_an_indented_sibling_sequence(api):
     doc = oneyaml.parse("k:\n    - a\n")
-    doc["n"] = ["x"]
-    assert bytes(doc) == b"k:\n    - a\nn:\n    - x\n"
+    doc["w"] = ["x"]
+    assert bytes(doc) == b"k:\n    - a\nw:\n    - x\n"
 
 
 def test_a_sequence_in_an_item_of_a_flush_sequence_is_flush_too(api):

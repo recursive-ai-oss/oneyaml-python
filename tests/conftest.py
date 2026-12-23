@@ -257,6 +257,103 @@ NATIVE_DOCUMENT_DEVIATIONS = {
     ): "the native engine refuses to add a key after a kept key and its blank lines",
 }
 
+# The engine still quotes what an edit writes by the Core schema alone.
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        (test, "native-" + case): "the native engine leaves text a YAML 1.1 reader misreads plain"
+        for test, cases in (
+            (
+                "test_an_edit_quotes_what_a_yaml_1_1_reader_would_misread",
+                (
+                    "set",
+                    "set a time",
+                    "set a date",
+                    "set over an integer",
+                    "set over a null",
+                    "set an empty value",
+                    "new key and value",
+                    "new entry in flow",
+                    "key at a position",
+                    "append",
+                    "append in flow",
+                    "insert an item",
+                    "extend",
+                    "new collection",
+                    "patch add",
+                    "patch replace",
+                    "merge patch",
+                    "flow wrapper",
+                    "plain wrapper in a new collection",
+                    "plain wrapper in a patch",
+                    "a YAML 1.1 directive",
+                    "merge over such text",
+                    "collection over such text",
+                    "over a tagged one",
+                    "rename",
+                    "copy to a new key",
+                    "copy double-quoted",
+                    "copy single-quoted",
+                    "copy a collection",
+                ),
+            ),
+            (
+                "test_dumps_and_edits_quote_the_same_text",
+                ("no", "12:30", "2024-05-01", "1_000", "+0x1f", "<<", "="),
+            ),
+        )
+        for case in cases
+    }
+)
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        (test, "native"): "the native engine leaves text a YAML 1.1 reader misreads plain"
+        for test in (
+            "test_a_collection_written_as_a_key_is_quoted_inside",
+            "test_the_ruamel_module_follows_the_same_rule",
+        )
+    }
+)
+
+NATIVE_DOCUMENT_DEVIATIONS[
+    "test_a_plain_key_is_added_beside_a_locally_tagged_one", "native-yes"
+] = "the native engine leaves text a YAML 1.1 reader misreads plain"
+
+NATIVE_DOCUMENT_DEVIATIONS[
+    "test_a_set_value_is_written_as_ruamel_writes_it_except_as_listed", "native"
+] = "the native engine leaves text a YAML 1.1 reader misreads plain"
+
+# Nor does it yet pass over the quotes a sibling needs.
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        ("test_a_new_string_takes_no_quotes_that_a_sibling_needs", "native-" + case): (
+            "the native engine copies quotes that a sibling needs"
+        )
+        for case in (
+            "after a needed quote",
+            "a quoted number",
+            "the nearest before decides",
+            "in flow",
+            "keys",
+            "a key at a position",
+            "in a flow mapping",
+        )
+    }
+)
+
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        (test, "native-" + case): "the native engine copies quotes that a sibling needs"
+        for test, case in (
+            ("test_sixteen_siblings_are_looked_at", "16-x"),
+            ("test_a_sibling_that_never_decides_counts_too", "16-x-- !t 'a'"),
+            ("test_the_siblings_before_a_position_are_looked_at_first", "16-x"),
+            ("test_a_mapping_entry_counts_once", "15-'x'"),
+            ("test_a_new_key_looks_at_the_keys_of_sixteen_entries", "15-'z'"),
+            ("test_entries_after_a_position_fill_up_the_sixteen", "15-x"),
+        )
+    }
+)
+
 _DEVIATION_MODULES = (
     "test_pure_events",
     "test_load",

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections import deque
 from typing import Any
 
 from .._styles import StyledStr
@@ -692,53 +693,73 @@ def drop_first_row(d: Doc) -> Doc:
 # ---- layout of new text ---------------------------------------------------------------------
 
 
+# How many of the entries nearest to a new string are looked at for its quoting. The number
+# decides what is written, and keeps many additions to a long list from costing the square of its
+# length.
+SIBLINGS_LOOKED_AT = 16
+
+
 def _hint_of(doc: Doc, row: int) -> str | None:
-    if doc.kind[row] != K_SCALAR:
+    """The quote of a quoted string, ":" for a plain one, None for a node that says nothing about
+    quoting: a number, an empty value, a tagged node, a block scalar, an alias or a collection."""
+    if doc.kind[row] != K_SCALAR or doc.tag[row] is not None:
         return None
     s = doc.sty[row]
     if s in "'\"":
         return s
-    if s == ":" and doc.val[row] is not None and doc.tag[row] is None:
+    value = doc.val[row]
+    if s == ":" and value and W.resolves_to_str(value):
         return ":"
     return None
 
 
-def sibling_hint(
-    doc: Doc, parent: int, before_row: int | None = None
-) -> tuple[str | None, str | None]:
-    """The style new strings take: that of the nearest scalar before ``before_row`` among the
-    values of ``parent`` (the nearest after it when none is before), and likewise for keys."""
+def _quotes(doc: Doc, rows: list[int], flow: bool, key: bool) -> Any:
+    """The quoting that the siblings ``rows``, nearest first, give a new string: ``(of the
+    nearest, of the nearest whose quotes are a choice)``, or None when neither is quoted. The
+    second is for a string that could be plain: quotes a sibling needs are not a style."""
+    nearest = choice = None
+    for row in rows:
+        hint = _hint_of(doc, row)
+        if hint is None:
+            continue
+        if hint == ":":
+            break
+        nearest = nearest or hint
+        text = doc.val[row]
+        if not W.misread(text) and W.plain_ok(text, flow, key):
+            choice = hint
+            break
+    return None if nearest is None else (nearest, choice)
+
+
+def sibling_hint(doc: Doc, parent: int, before_row: int | None = None) -> tuple[Any, Any]:
+    """The quoting new strings take from the siblings in ``parent``, for its values and for its
+    keys (see ``_quotes``). The entries nearest to the new one are looked at, those before
+    ``before_row`` first and then those from it on; a key and its value are one entry."""
     if parent < 0:
         return None, None
-    kind = doc.kind
     sz = doc.sz
     end = parent + sz[parent]
     j = parent + 1
-    is_map = kind[parent] == K_MAP
-    val_before = val_after = key_before = key_after = None
+    is_map = doc.kind[parent] == K_MAP
+    # An entry is the rows of its key and value; a list item is both.
+    before: deque[tuple[int, int]] = deque(maxlen=SIBLINGS_LOOKED_AT)
+    after: list[tuple[int, int]] = []
     while j < end:
-        k = j
         v = j + sz[j] if is_map else j
-        before = before_row is None or v < before_row
-        h = _hint_of(doc, v)
-        if h is not None:
-            if before:
-                val_before = h
-            elif val_after is None:
-                val_after = h
-        if is_map:
-            kh = _hint_of(doc, k)
-            if kh is not None:
-                if before:
-                    key_before = kh
-                elif key_after is None:
-                    key_after = kh
+        if before_row is None or v < before_row:
+            before.append((j, v))
+        else:
+            after.append((j, v))
+            if len(after) >= SIBLINGS_LOOKED_AT:
+                break
         j = v + sz[v]
-        if not before and val_after is not None and (not is_map or key_after is not None):
-            break
-    vh = val_before or val_after
-    kh = key_before or key_after
-    return (None if vh == ":" else vh), (None if kh == ":" else kh)
+    looked_at = [*reversed(before), *after][:SIBLINGS_LOOKED_AT]
+    flow = doc.sty[parent] in "fp"
+    return (
+        _quotes(doc, [v for _, v in looked_at], flow, False),
+        _quotes(doc, [k for k, _ in looked_at], flow, True) if is_map else None,
+    )
 
 
 def _step_of_map(doc: Doc, m: int, anc: list[int]) -> int | None:
@@ -1084,7 +1105,17 @@ def _put_inline(
             content, style, valtext = blk, sty0 if old_block else "|", tv
         else:
             hint = sty0 if sty0 in "'\"" and not empty_old else None
-            content, style, valtext = W.scalar_inline(tv, hint, pflow, False, row_tag is not None)
+            # Only an untagged plain string lets the text that replaces it stay plain.
+            kept = (
+                k == K_SCALAR
+                and sty0 == ":"
+                and not empty_old
+                and doc.tag[r] is None
+                and W.plain_misread(doc.val[r])
+            )
+            content, style, valtext = W.scalar_inline(
+                tv, hint, pflow, False, row_tag is not None, kept
+            )
     if slot_kind == "map" and ind_end < 0:
         _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext, row_kind)
         return
@@ -1553,7 +1584,13 @@ def _bare_mark(doc: Doc, kid: int, is_map: bool) -> bool:
 def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, value: Any) -> None:
     """Add a member or item to a flow collection at ``index`` (None: the end)."""
     is_map = doc.kind[p] == K_MAP
-    hint, key_hint = sibling_hint(doc, p, None)
+    before_row = None
+    if index is not None:  # the siblings nearest to that position
+        for i, entry in enumerate(members(doc, p) if is_map else items(doc, p)):
+            if i == index:
+                before_row = entry[0] if is_map else entry
+                break
+    hint, key_hint = sibling_hint(doc, p, before_row)
     if is_map:
         ktxt = W.scalar_inline(key, key_hint, True, True)[0]
         item = ktxt + ": " + W.flow_text(value, hint)

@@ -46,13 +46,6 @@ _MAX_IMPLICIT_KEY = 1024
 _BASE64_LINE = 76
 
 _FAST = re.compile(r"[A-Za-z][A-Za-z0-9_./-]*(?: [A-Za-z0-9_./-]+)*").fullmatch
-# Words that read as null, a boolean (either schema) or a 1.1 value; compared in lower case.
-_RESERVED = frozenset(("y", "n", "yes", "no", "true", "false", "on", "off", "null", "~"))
-# Scalars that begin like a number (after signs, dots and underscores) and use only the
-# characters numbers, timestamps and their variants use, or an infinity or nan.
-_NUMBERISH = re.compile(
-    r"[-+._]*[0-9][-+_.:,0-9a-fA-FxXoOTtZz ]*\Z|[-+]*\.(?:[iI][nN][fF]|[nN][aA][nN])"
-).match
 _INDICATOR = frozenset(" \t-?:,[]{}#&*!|>'\"%@`")
 _FLOW_BAD = re.compile(r"[,\[\]{}:]").search
 _NEEDS_ESCAPE = re.compile(
@@ -100,18 +93,18 @@ def _plain_ok(s: str, flow: bool) -> bool:
         return False
     if ": " in s or " #" in s or ":\t" in s or "\t#" in s:
         return False
-    if s.startswith(("---", "...")) or s in ("<<", "="):
+    if s.startswith(("---", "...")):
         return False
     if flow and _FLOW_BAD(s):
         return False
-    return not (_NUMBERISH(s) or s.lower() in _RESERVED)
+    return not W.misread(s)
 
 
 def _string(s: str, flow: bool, cpad: str | None) -> str:
     """A string as scalar text. ``cpad`` is where a block scalar's lines would go, or None
     when the place cannot hold one (a key, flow style, an explicit value)."""
     if _FAST(s) is not None:
-        if len(s) > 5 or s.lower() not in _RESERVED:
+        if len(s) > 5 or s.lower() not in W.RESERVED:
             return s
         return "'" + s + "'"
     if not s:

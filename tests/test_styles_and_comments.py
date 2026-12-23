@@ -100,7 +100,7 @@ def test_style_wrappers_on_new_entries_and_items(api):
         [1, {"x": 1}, 2],
     )
     check("[1]\n", lambda d: d.append(Block([2])), "[1, [2]]\n", [1, [2]])
-    check("--- x\n", lambda d: d.merge_patch(DoubleQuoted("y")), "--- y\n", "y")
+    check("--- x\n", lambda d: d.merge_patch(DoubleQuoted("z")), "--- z\n", "z")
 
 
 def test_patches_drop_style_wrappers(api):

@@ -2352,5 +2352,41 @@
  "start-comment:own/edit/set-value-of-an-empty-explicit-flow-key": {
   "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
   "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "edit:no": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:on": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:off": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:yes": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:y": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:n": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:Yes": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:12:30": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
+ },
+ "edit:1,000": {
+  "native": "quoted: a YAML 1.1 or other common reader misreads it",
+  "pure": "quoted: a YAML 1.1 or other common reader misreads it"
  }
 }

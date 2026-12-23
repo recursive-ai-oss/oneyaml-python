@@ -60,15 +60,15 @@ def test_an_alias_key_that_is_not_a_duplicate_is_still_editable(api):
 # ---- a key with a local tag is another key ----
 
 
-@pytest.mark.parametrize("key", ["foo", "yes"])
-def test_a_plain_key_is_added_beside_a_locally_tagged_one(api, key):
+@pytest.mark.parametrize(("key", "written"), [("foo", "foo"), ("yes", "'yes'")], ids=["foo", "yes"])
+def test_a_plain_key_is_added_beside_a_locally_tagged_one(api, key, written):
     text = f"!local {key}: 1\nbar: 2\n"
     doc = oneyaml.parse(text)
     assert key not in doc
     with pytest.raises(KeyError):
         doc[key]
     doc[key] = "new"
-    assert bytes(doc) == f"{text}{key}: new\n".encode()
+    assert bytes(doc) == f"{text}{written}: new\n".encode()
     assert doc[key] == "new"
 
 
@@ -321,14 +321,14 @@ def test_a_patch_quotes_before_an_indented_comment_as_single_operations_do(api):
     # that only the first operation leaves at the end of its document.
     text = "a: 1\n    # note\n---\nb: 2\n"
     ops = [
-        {"op": "add", "path": "/n", "value": "  indented\nrest\n"},
+        {"op": "add", "path": "/w", "value": "  indented\nrest\n"},
         {"op": "add", "path": "/z", "value": 1},
     ]
     whole, steps = oneyaml.parse(text), oneyaml.parse(text)
     whole.patch(ops)
     for op in ops:
         steps.patch([op])
-    want = 'a: 1\nn: "  indented\\nrest\\n"\nz: 1\n    # note\n---\nb: 2\n'
+    want = 'a: 1\nw: "  indented\\nrest\\n"\nz: 1\n    # note\n---\nb: 2\n'
     assert str(whole) == str(steps) == want
 
 

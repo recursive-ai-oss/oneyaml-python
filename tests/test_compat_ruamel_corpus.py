@@ -335,3 +335,30 @@ def test_random_edits_of_random_documents_read_back_as_the_edited_tree(api, seed
         out = io.StringIO()
         y.dump(data, out)
         assert same(oneyaml.loads(out.getvalue()), want), (text, out.getvalue())
+
+
+# ---- a value written by an edit --------------------------------------------------------------
+
+# Text that some reader takes for something other than the string.
+EDIT_FORMS = [
+    *("no", "on", "off", "yes", "y", "n", "Yes", "null", "True", "~", "1_000", "12:30"),
+    *("2024-05-01", "0b1", "0o7", "+0x1f", "0x1F", "<<", "=", "._1", "1,000", ".5"),
+]
+
+
+def test_a_set_value_is_written_as_ruamel_writes_it_except_as_listed(api):
+    listed = json.loads((HERE / "ruamel_differences.json").read_text())
+    found = {}
+    for text in EDIT_FORMS:
+        written = []
+        for cls in (ruamel.YAML, YAML):
+            yaml = cls()
+            data = yaml.load("a: x\n")
+            data["a"] = text
+            out = io.StringIO()
+            yaml.dump(data, out)
+            written.append(out.getvalue())
+        if written[0] != written[1]:
+            assert written[1] == f"a: '{text}'\n"
+            found[f"edit:{text}"] = "quoted: a YAML 1.1 or other common reader misreads it"
+    assert found == {k: v[api.name] for k, v in listed.items() if k.startswith("edit:")}

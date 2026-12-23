@@ -392,10 +392,10 @@ def test_writing_comments_reads_the_tree_without_the_document_lock(api):
 @pytest.mark.parametrize("fail_at", [1, 2])
 @pytest.mark.parametrize("at", [1, 2])
 def test_a_dump_that_fails_inside_a_dump_of_the_same_tree(api, at, fail_at):
-    # The outer dump reads ``m`` then ``n``; at read ``at`` it dumps the same tree again, and
+    # The outer dump reads ``m`` then ``w``; at read ``at`` it dumps the same tree again, and
     # that dump fails at its own read ``fail_at``: at the second one, part of it is written.
     tree = ruamel.YAML().load("a: 1\nb: 2  # keep\nc: 3\n")
-    want = "a: 5\nb: 2  # keep\nc: 3\nm:\n  k: 7\nn:\n  k: 7\n"
+    want = "a: 5\nb: 2  # keep\nc: 3\nm:\n  k: 7\nw:\n  k: 7\n"
     reads = [0]
     inner = []
     failed = []
@@ -417,7 +417,7 @@ def test_a_dump_that_fails_inside_a_dump_of_the_same_tree(api, at, fail_at):
 
     tree["a"] = 5
     tree["m"] = Read(hook)
-    tree["n"] = Read(hook)
+    tree["w"] = Read(hook)
     assert dumped(tree) == want
     assert failed == [True]
     assert dumped(tree) == want

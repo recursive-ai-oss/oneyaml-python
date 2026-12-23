@@ -11,9 +11,11 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .._styles import styled
 from .._types import Tagged
 from . import _edit as E
 from . import _tree as T
+from . import _write as W
 from ._tree import K_ALIAS, K_MAP, K_SCALAR, K_SEQ, Doc
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
@@ -203,7 +205,7 @@ class Patcher:
     def copy(self, src: list[str], dst: list[str]) -> None:
         loc = E.locate(self.doc, src)
         self.charge(loc)
-        self.add(dst, T.value_of(self.doc, loc.row, self.limits, read=T.exact_scalar))
+        self.add(dst, T.value_of(self.doc, loc.row, self.limits, read=_as_written))
 
     def move(self, src: list[str], dst: list[str]) -> None:
         doc = self.doc
@@ -216,13 +218,25 @@ class Patcher:
         if loc.alias:
             raise E.refuse("refused-alias", "the path goes through an alias")
         self.charge(loc)
-        value = T.value_of(doc, loc.row, self.limits, read=T.exact_scalar)
+        value = T.value_of(doc, loc.row, self.limits, read=_as_written)
         r = loc.row
         if doc.kind[r] == K_SCALAR and doc.sty[r] in "|>":
             if type(value) is Tagged:
                 value = Tagged(value.tag, E.moved_block(doc, r, value.value))
-            elif type(value) is str:
+            elif isinstance(value, str):
                 value = E.moved_block(doc, r, value)
+        # A move to another key renames it: a new name may stay plain where the old one, such
+        # text too, was.
+        key = loc.key
+        if (
+            dst
+            and key >= 0
+            and doc.kind[key] == K_SCALAR
+            and doc.sty[key] == ":"
+            and doc.tag[key] is None
+            and W.plain_misread(doc.val[key])
+        ):
+            dst = [*dst[:-1], W.KeptPlain(dst[-1])]
         first = loc.key if loc.key >= 0 else loc.row
         E.check_anchors_free(doc, first, loc.row + doc.sz[loc.row], None)
         # both parents mappings, and the destination not above the source: write first, so the
@@ -305,6 +319,16 @@ class Patcher:
                     loc = E.locate(doc, toks)
                     r = loc.row
             work.extend(reversed(nested))
+
+
+def _as_written(doc: Doc, r: int, cap: int | None, wide: dict) -> Any:
+    """``exact_scalar`` for what a copy or move takes along: a string that a reader could take
+    for something else is written again in the style it had."""
+    value = T.exact_scalar(doc, r, cap, wide)
+    style = doc.sty[r]
+    if type(value) is str and doc.tag[r] is None and style in (":", "'", '"') and W.misread(value):
+        return W.KeptPlain(value) if style == ":" else styled(value, style)
+    return value
 
 
 def check_op(i: int, op: Any) -> tuple[str, dict]:
