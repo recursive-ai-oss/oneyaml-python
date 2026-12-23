@@ -1,5 +1,6 @@
 //! `events_text`: the event stream in the yaml-test-suite tree notation.
 
+use crate::keyhash::reset;
 use oneyaml_syntax::event::{CollectionStyle, Event, EventKind, ScalarStyle, Sourced};
 use std::collections::HashSet;
 
@@ -96,7 +97,7 @@ pub fn events_text<'py>(py: Python<'py>, data: &Bound<'py, PyAny>) -> PyResult<B
                 return Err(to_pyerr(py, text, Fail::from_event(&ev), Some(lines)));
             }
             match ev.kind() {
-                EventKind::DocumentStart { .. } => anchors.clear(),
+                EventKind::DocumentStart { .. } => reset!(anchors),
                 EventKind::Alias => {
                     if let Some(name) = ev.alias_name()
                         && !anchors.contains(name)

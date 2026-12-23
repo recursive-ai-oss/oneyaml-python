@@ -86,3 +86,19 @@ impl Hasher for KeyHasher {
         self.h
     }
 }
+
+/// The largest table worth wiping in place (see `reset`).
+pub const KEPT: usize = 64;
+
+/// Empty a hash table that is filled again for each document. `clear` keeps the capacity and wipes
+/// all of it, so after one large document every later one would pay for that size again.
+macro_rules! reset {
+    ($table:expr) => {
+        if $table.capacity() > $crate::keyhash::KEPT {
+            $table = Default::default();
+        } else {
+            $table.clear();
+        }
+    };
+}
+pub(crate) use reset;

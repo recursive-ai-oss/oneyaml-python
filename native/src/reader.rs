@@ -5,6 +5,7 @@
 //! recursion. An alias to a collection is the same Python object as the anchored one, so an
 //! alias bomb costs the size of the document.
 
+use crate::keyhash::reset;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::mpsc::sync_channel;
@@ -450,10 +451,10 @@ impl<'py, 's> Builder<'py, 's> {
                     ));
                 }
                 self.documents += 1;
-                self.anchors.clear();
-                self.scoped.clear();
+                reset!(self.anchors);
+                reset!(self.scoped);
                 self.slots.clear();
-                self.wide.clear();
+                reset!(self.wide);
                 self.nodes = 0;
                 self.charged_nodes = 0;
                 self.charged_bytes = 0;

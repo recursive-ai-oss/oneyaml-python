@@ -8,6 +8,7 @@
 //! an alias copies) this gives up, before any function has run, and the caller builds the values
 //! from the events with the pure builder, which handles every such case.
 
+use crate::keyhash::reset;
 use std::collections::{HashMap, HashSet};
 
 use oneyaml::Settings;
@@ -84,7 +85,7 @@ fn hooked<'py, 's>(
             names.insert(anchor.name);
         }
         match ev.kind() {
-            EventKind::DocumentStart { .. } => names.clear(),
+            EventKind::DocumentStart { .. } => reset!(names),
             EventKind::Alias => {
                 if let Some(name) = ev.alias_name()
                     && !names.contains(name)
@@ -157,7 +158,7 @@ fn needs_events(all: &[Op<'_>], tags: Option<&Bound<'_, PyDict>>) -> R<bool> {
         };
         let (hooked, anchor) = match op {
             Op::DocStart(_) => {
-                anchors.clear();
+                reset!(anchors);
                 calls.clear();
                 continue;
             }
