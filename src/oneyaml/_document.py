@@ -17,17 +17,24 @@ import sys
 import threading
 from collections.abc import (
     Callable,
+    ItemsView,
     Iterable,
     Iterator,
+    KeysView,
+    Mapping,
     MutableMapping,
     MutableSequence,
     Sequence,
+    ValuesView,
 )
-from typing import IO, Any, NamedTuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple, overload
 
 from . import _api, _styles
-from ._errors import PatchError, YAMLError
+from ._errors import EditError, LimitError, PatchError, YAMLError
+from ._json import read_json
 from ._limits import Limits
+from ._protocols import SupportsWrite
 from ._types import FrozenMapping, Tagged, plain_key
 
 __all__ = [
@@ -41,11 +48,11 @@ __all__ = [
 ]
 
 
-class StaleViewError(YAMLError):
+class StaleViewError(EditError):
     """A view was used after an edit removed or replaced the node it stood for."""
 
     def __init__(self, message: str = "the node this view stood for was removed or replaced"):
-        super().__init__(message, category="other")
+        super().__init__(message, category="stale-view")
 
 
 class Position(NamedTuple):
@@ -55,19 +62,23 @@ class Position(NamedTuple):
     column: int
 
 
-class Location(NamedTuple):
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Location:
     """Where a node is in the text, as :meth:`Document.locate` reports it.
 
     ``line`` and ``column`` are where the node starts, 1-based and counted in characters like
     the position of a :class:`YAMLError`; ``end_line`` and ``end_column`` are the place just
-    after its last character; ``comment`` is the node's comment as ``.comment`` of a view reads
-    it (a scalar value is plain data and has no ``.comment`` of its own)."""
+    after its last character. ``above``, ``eol`` and ``below`` are the node's comments, as
+    the properties of the same names on a view read them (a scalar value is plain data, so
+    this is where its comments are read)."""
 
     line: int
     column: int
     end_line: int
     end_column: int
-    comment: str | None = None
+    above: str | None = None
+    eol: str | None = None
+    below: str | None = None
 
 
 # Shifts of one sequence kept apart before they are folded into a single stamp, and paths
@@ -251,15 +262,51 @@ def _steady(core: _Core, read: Callable[[], Any]) -> Any:
     raise _overtaken("read")
 
 
+def _edit_error(exc: YAMLError) -> YAMLError:
+    """``exc`` as an edit or a pointer raises it: a :class:`LimitError` or a plain
+    :class:`EditError`, whatever the backend made of the refusal."""
+    if isinstance(exc, LimitError) or (
+        isinstance(exc, EditError) and not isinstance(exc, PatchError)
+    ):
+        return exc
+    kind = LimitError if exc.category == "limit" else EditError
+    return kind(
+        exc.message,
+        category=exc.category,
+        line=exc.line,
+        column=exc.column,
+        offset=exc.offset,
+    )
+
+
+class _Refusals:
+    """Raise what an edit or a pointer call is refused with as :func:`_edit_error` has it."""
+
+    __slots__ = ()
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, kind: Any, exc: Any, tb: Any) -> None:
+        if isinstance(exc, YAMLError):
+            error = _edit_error(exc)
+            if error is not exc:
+                raise error from None
+
+
+_REFUSALS = _Refusals()
+
+
 def _change(core: _Core, edit: Callable[[Any, int], Any]) -> Any:
     """``edit(handle, since)``: the check of a view and the edit it allows. The handle makes
     the edit only if its version is still ``since``, and says None if it is not."""
     h, stamp = core.h, core.stamp
-    for _ in range(_TRIES):
-        result = edit(h, stamp[0])
-        if result is not None:
-            return result
-    raise _overtaken("make this edit, which was not made")
+    with _REFUSALS:
+        for _ in range(_TRIES):
+            result = edit(h, stamp[0])
+            if result is not None:
+                return result
+        raise _overtaken("make this edit, which was not made")
 
 
 def _overtaken(what: str) -> YAMLError:
@@ -278,7 +325,8 @@ def _write(core: _Core, value: Any, edit: Callable[[Any, Any], Any], pure: bool 
     # Only the pure ``Prepared`` has ``hinted``.
     if (pure or hasattr(value, "hinted")) and hasattr(core.h, "reload"):
         # ``reload`` does the comparing for the twin.
-        return _through_pure(core, lambda twin: edit(twin, None))
+        with _REFUSALS:
+            return _through_pure(core, lambda twin: edit(twin, None))
     return _change(core, edit)
 
 
@@ -359,6 +407,19 @@ class _Unchanged(enum.Enum):
 
 
 _UNCHANGED = _Unchanged.UNCHANGED
+_MISSING: Any = object()
+
+
+def _fill(node: _Node, how: str, value: Any) -> bool:
+    """Make an empty or comment-only document hold ``value``, below its comments; False, and
+    nothing done, if the document is not empty. ``value`` is prepared."""
+    core, d = node._core, node._d
+    with core.lock:
+        if not Document(core, d, ())._blank():
+            return False
+        _write(core, value, lambda h, since: h.fill(d, how, value), pure=True)
+        core.invalidate()
+    return True
 
 
 def _token(key: Any) -> Any:
@@ -410,6 +471,8 @@ class _Node:
         return view
 
     def _length(self, h: Any) -> int:
+        if self._kind() == "empty":
+            return 0
         return h.length(self._d, list(self._path))
 
     def _index(self, h: Any, key: Any) -> int:
@@ -427,6 +490,8 @@ class _Node:
         the staleness check."""
         kind = self._kind()
         h = self._h()
+        if kind == "empty":
+            raise KeyError(key)
         if kind == "mapping":
             return kind, (*self._path, _token(key)), h
         if kind == "sequence":
@@ -457,6 +522,8 @@ class _Node:
             raise TypeError("slice assignment is not supported")
         if type(key) not in _PLAIN:
             key = plain_key(key)
+        if not self._path and self._kind() == "empty" and self._start(key, value):
+            return
         value = _prepared(self._core, value)
         with self._core.lock:
             path: tuple = ()
@@ -470,6 +537,14 @@ class _Node:
             if _write(self._core, value, edit):
                 self._core.record(self._d, path)
 
+    def _start(self, key: Any, value: Any) -> bool:
+        """The first entry of an empty document; False if it is no longer empty."""
+        if not isinstance(key, str):
+            raise TypeError("only a str key can start a mapping in an empty document")
+        if isinstance(value, _Node):
+            value = value.to_python()
+        return _fill(self, "set", _prepared(self._core, {key: value}, pure=True))
+
     def set_comment(
         self,
         key: Any,
@@ -482,10 +557,11 @@ class _Node:
         ``eol`` is the comment at the end of the entry's line and ``above`` the comment lines
         over it, one line of text for each line of ``above``. A string replaces what is there,
         None removes it, and an argument not given leaves it as it is. The ``#`` may be written
-        or left out, so what ``.comment`` reads can be passed back.
+        or left out, so what ``.eol`` and ``.above`` read can be passed back.
 
         A comment that has no place (after an entry that shares its line with what follows, or
-        above one that does not start its line) is a :class:`YAMLError` and nothing changes."""
+        above one that does not start its line) is an :class:`EditError` (``refused-comment``)
+        and nothing changes."""
         if isinstance(key, slice):
             raise TypeError("a comment belongs to one entry, not to a slice")
         if type(key) not in _PLAIN:
@@ -536,6 +612,8 @@ class _Node:
         def read() -> Iterator[Any]:
             h = self._h()
             kind = self._kind()
+            if kind == "empty":
+                return iter(())
             if kind == "mapping":
                 return iter(h.keys(self._d, list(self._path)))
             if kind == "sequence":
@@ -586,6 +664,8 @@ class _Node:
                 return True
             if kind == "sequence":
                 return None
+            if kind == "empty":
+                return False
             raise TypeError("a scalar has no items")
 
         with self._core.lock:
@@ -642,20 +722,33 @@ class _Node:
         return self._info()[2]
 
     @property
-    def comment(self) -> str | None:
-        """The comment that belongs to the node, as written (with its ``#``), or None.
+    def above(self) -> str | None:
+        """The comment lines above the node, as written (with their ``#``) and joined with
+        ``"\\n"``, or None.
 
-        That is the comment at the end of the node's line, else the comment lines above it
-        (several lines are joined with ``"\\n"``). A mapping entry owns the comments around its
-        key, so a mapping value reads those: ``a: 1  # c`` gives ``"# c"`` for ``doc["a"]`` and
-        for a collection under ``a:`` the comment after the colon. A comment directly above the
-        first entry of a document belongs to that entry; the document itself reads the
-        comments before ``---`` and those set apart from the content by a blank line. A comment
-        directly after an entry and indented more than its key or ``-`` belongs to that entry, never
-        to the one below; an entry with no other comment reads it.
+        A mapping entry owns the comments around its key, so a mapping value reads those. A
+        comment directly above the first entry of a document belongs to that entry; the
+        document itself reads the comments before ``---`` and those set apart from the
+        content by a blank line.
+
+        Read-only; :meth:`set_comment` writes it."""
+        return self._info()[3][0]
+
+    @property
+    def eol(self) -> str | None:
+        """The comment at the end of the node's line (for ``a:  # c`` over a collection, the
+        one after the colon), with its ``#``, or None.
+
+        Read-only; :meth:`set_comment` writes it."""
+        return self._info()[3][1]
+
+    @property
+    def below(self) -> str | None:
+        """The comment lines directly after a block entry that are indented more than its key
+        or ``-``; they belong to that entry, not to the one below. Else None.
 
         Read-only."""
-        return self._info()[3]
+        return self._info()[3][2]
 
     @property
     def position(self) -> Position | None:
@@ -675,6 +768,8 @@ class MappingView(_Node, MutableMapping):
 
     def clear(self) -> None:
         # The keys are read once; each entry is then removed by name.
+        if self._kind() == "empty":
+            return
         with self._core.lock:
             for key in _steady(self._core, lambda: self._h().keys(self._d, list(self._path))):
                 del self[key]
@@ -687,6 +782,8 @@ class MappingView(_Node, MutableMapping):
             raise TypeError(f"a position must be an integer, not {type(index).__name__}")
         index = int.__add__(index, 0)
         key = _token(plain_key(key))
+        if self._kind() == "empty" and self._start(key, value):
+            return
         pure = isinstance(key, _PURE_KEYS)
         value = _prepared(self._core, value, pure=pure)
         with self._core.lock:
@@ -701,17 +798,32 @@ class MappingView(_Node, MutableMapping):
 
             _write(self._core, value, edit, pure=pure)
 
-    def popitem(self) -> tuple[Any, Any]:
+    def pop(self, key: Any, default: Any = _MISSING) -> Any:
+        """Remove ``key`` and return its value as plain data (``default``, if given, when the
+        key is not there). The value is read before anything is removed."""
+        if type(key) not in _PLAIN:
+            key = plain_key(key)
         with self._core.lock:
-            keys = _steady(self._core, lambda: self._h().keys(self._d, list(self._path)))
-            if not keys:
-                raise KeyError("popitem(): mapping is empty")
-            key = keys[-1]
-            value = self[key]
+            try:
+                value = self[key]
+            except KeyError:
+                if default is _MISSING:
+                    raise
+                return default
             if isinstance(value, _Node):
                 value = value.to_python()
             del self[key]
-            return key, value
+            return value
+
+    def popitem(self) -> tuple[Any, Any]:
+        with self._core.lock:
+            keys = []
+            if self._kind() != "empty":
+                keys = _steady(self._core, lambda: self._h().keys(self._d, list(self._path)))
+            if not keys:
+                raise KeyError("popitem(): mapping is empty")
+            key = keys[-1]
+            return key, self.pop(key)
 
     def __eq__(self, other: Any) -> Any:
         return _Node.__eq__(self, other)
@@ -733,6 +845,19 @@ class SequenceView(_Node, MutableSequence):
 
     def __eq__(self, other: Any) -> Any:
         return _Node.__eq__(self, other)
+
+    def pop(self, index: int = -1) -> Any:
+        """Remove the item at ``index`` and return it as plain data. The value is read before
+        anything is removed."""
+        if isinstance(index, int) and not isinstance(index, bool):
+            index = int.__add__(index, 0)
+        with self._core.lock:
+            at = _steady(self._core, lambda: self._index(self._h(), index))
+            value = self[at]
+            if isinstance(value, _Node):
+                value = value.to_python()
+            del self[at]
+            return value
 
     def insert(self, index: int, value: Any) -> None:
         # Read as a plain int now: comparing another object would run its code under the lock.
@@ -766,6 +891,16 @@ class SequenceView(_Node, MutableSequence):
                 return h.insert(self._d, list(self._path), sys.maxsize, value, since)
 
             _write(self._core, value, edit)
+
+
+class _EmptyRoot(MappingView):
+    """What an empty or comment-only document answers the methods of a mapping with: one with
+    no entries, which its first one turns into a block mapping."""
+
+    __slots__ = ()
+
+    def _kind(self) -> str:
+        return Document(self._core, self._d, ())._kind()
 
 
 _MAPPING_API = frozenset(
@@ -819,7 +954,9 @@ class Document(_Node):
 
     A document behaves as the root of its first document (or of document ``d`` when taken from
     :attr:`documents`): ``doc["a"]["b"] = 1``, ``del doc["k"]``, ``len(doc)``, iteration and
-    ``in``. ``str(doc)``, ``bytes(doc)`` and :meth:`dump` write the whole stream.
+    ``in``. ``str(doc)``, ``bytes(doc)`` and :meth:`dump` write the whole stream. An empty or
+    comment-only document has no entries; setting a ``str`` key, or a merge patch, makes it a
+    block mapping below its comments.
     """
 
     __slots__ = ("_root",)
@@ -841,18 +978,77 @@ class Document(_Node):
             kind = core.h.kind(self._d, ())
         except (KeyError, IndexError):  # no such document, or one with no content at all
             kind = "scalar"
+        if kind == "scalar" and self._blank():
+            kind = "empty"
         self._root = (tick, kind)
         return kind
 
-    def __getattr__(self, name: str) -> Any:
-        # `doc.keys()`, `doc.append(x)`: whatever the root is, it answers its own methods.
-        if name in _MAPPING_API or name in _SEQUENCE_API:
-            kind = self._kind()
-            if kind == "mapping" and name in _MAPPING_API:
-                return getattr(MappingView(self._core, self._d, ()), name)
-            if kind == "sequence" and name in _SEQUENCE_API:
-                return getattr(SequenceView(self._core, self._d, ()), name)
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+    def _blank(self) -> bool:
+        """Whether the document holds nothing: no content, or only comments and markers."""
+        h, d = self._core.h, self._d
+        if d >= h.count():
+            return d == 0
+        try:
+            _, tag, anchor = h.info(d, [])[:3]
+            line, column, end_line, end_column = h.locate(d, [])[:4]
+        except (KeyError, IndexError):
+            return True
+        return tag is None and anchor is None and (line, column) == (end_line, end_column)
+
+    def __bool__(self) -> bool:
+        kind = self._kind()
+        if kind == "scalar":
+            return bool(self.to_python())
+        return kind != "empty" and len(self) > 0
+
+    @property
+    def root(self) -> MappingView | SequenceView | str | int | float | bool | bytes | Tagged | None:
+        """The root of the document: a view for a mapping or a sequence, plain data for a
+        scalar, None for an empty document. Narrow it with ``isinstance`` to use the methods of
+        a mapping or a sequence with their types."""
+        kind = self._kind()
+        if kind == "mapping":
+            return MappingView(self._core, self._d, ())
+        if kind == "sequence":
+            return SequenceView(self._core, self._d, ())
+        return None if kind == "empty" else self.to_python()
+
+    if TYPE_CHECKING:
+        # The methods of a dict or a list that the root answers, declared so that type
+        # checkers know them and refuse any other name.
+        def get(self, key: Any, default: Any = None) -> Any: ...
+        def keys(self) -> KeysView[Any]: ...
+        def values(self) -> ValuesView[Any]: ...
+        def items(self) -> ItemsView[Any, Any]: ...
+        def setdefault(self, key: Any, default: Any = None) -> Any: ...
+        def update(self, other: Any = (), /, **kwargs: Any) -> None: ...
+        def popitem(self) -> tuple[Any, Any]: ...
+        def pop(self, key: Any = -1, default: Any = None) -> Any: ...
+        def clear(self) -> None: ...
+        @overload
+        def insert(self, index: int, value: Any, /) -> None: ...
+        @overload
+        def insert(self, index: int, key: Any, value: Any, /) -> None: ...
+        def insert(self, *args: Any) -> None: ...
+        def append(self, value: Any) -> None: ...
+        def extend(self, values: Iterable[Any]) -> None: ...
+        def count(self, value: Any) -> int: ...
+        def index(self, value: Any, start: int = 0, stop: int = ...) -> int: ...
+        def remove(self, value: Any) -> None: ...
+        def reverse(self) -> None: ...
+
+    else:
+
+        def __getattr__(self, name: str) -> Any:
+            # `doc.keys()`, `doc.append(x)`: whatever the root is, it answers its methods.
+            if name in _MAPPING_API or name in _SEQUENCE_API:
+                kind = self._kind()
+                if kind in ("mapping", "empty") and name in _MAPPING_API:
+                    view = MappingView if kind == "mapping" else _EmptyRoot
+                    return getattr(view(self._core, self._d, ()), name)
+                if kind == "sequence" and name in _SEQUENCE_API:
+                    return getattr(SequenceView(self._core, self._d, ()), name)
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def to_python(self) -> Any:
         """The document as plain Python data, as ``loads`` would read it."""
@@ -880,26 +1076,21 @@ class Document(_Node):
         h = self._core.h
         return bytes(h.emit()).decode(h.encoding)
 
-    def dump(self, fp: IO[str] | IO[bytes]) -> None:
+    def dump(self, fp: SupportsWrite[str] | SupportsWrite[bytes]) -> None:
         """Write the stream to an open file: bytes to a binary file, text to a text file."""
         binary = _is_binary(fp)
         fp.write(bytes(self) if binary else str(self))  # type: ignore[arg-type]
 
-    def at(self, pointer: str, *, document: int | None = None) -> Any:
+    def at(self, pointer: str) -> Any:
         """The value at an RFC 6901 pointer (``"/spec/containers/0/image"``): plain data for a
-        scalar, a view for a collection. A missing path raises ``KeyError`` or ``IndexError``."""
+        scalar, a view for a collection. A missing path raises ``KeyError`` or ``IndexError``,
+        a pointer that is refused (two keys read that way, say) :class:`EditError`."""
         _check_pointer(pointer)
         pointer = str.__str__(pointer)
-        d = self._d if document is None else document
-        if isinstance(d, int):
-            d = int.__add__(d, 0)
-        if document is not None:
-            document = d
+        d = self._d
         node = Document(self._core, d, ())
-        if document is not None and not 0 <= d < self._core.h.count():
-            raise IndexError("document index out of range")
         if not pointer:
-            return node if node._kind() != "scalar" else node.to_python()
+            return node if node._kind() in ("mapping", "sequence") else node.to_python()
         with self._core.lock:
             # The engine reads the pointer, naming a key by its text; two keys with the same
             # text make it ambiguous, which is refused rather than answered with one of them.
@@ -910,9 +1101,10 @@ class Document(_Node):
                 path = self._core.h.resolve(d, pointer)
                 return node._view(tuple(path), tick)
 
-            return _steady(self._core, read)
+            with _REFUSALS:
+                return _steady(self._core, read)
 
-    def locate(self, path: str | Sequence[Any], *, document: int | None = None) -> Location:
+    def locate(self, path: str | Sequence[Any]) -> Location:
         """Where the node at ``path`` is in the text, scalars included.
 
         ``path`` is an RFC 6901 pointer (``"/spec/containers/0/image"``) or a sequence of keys
@@ -923,10 +1115,7 @@ class Document(_Node):
         :class:`YAMLError`. A missing path raises ``KeyError`` or ``IndexError``, as :meth:`at`
         does.
         """
-        d = self._d if document is None else document
-        if isinstance(d, bool) or not isinstance(d, int):
-            raise TypeError(f"document must be an integer, not {type(d).__name__}")
-        d = int.__add__(d, 0)
+        d = self._d
         if isinstance(path, str):
             _check_pointer(path)
             path = str.__str__(path)
@@ -947,50 +1136,70 @@ class Document(_Node):
             # One walk down the document: a sequence step takes an index (a negative one counts
             # from the end), a mapping step the exact key.
             at = list(h.resolve(d, path)) if steps is None else steps
-            return Location(*h.locate(d, at))
+            line, column, end_line, end_column, (above, eol, below) = h.locate(d, at)
+            return Location(
+                line=line,
+                column=column,
+                end_line=end_line,
+                end_column=end_column,
+                above=above,
+                eol=eol,
+                below=below,
+            )
 
-        with self._core.lock:
+        with self._core.lock, _REFUSALS:
             return _steady(self._core, read)
 
-    def patch(self, ops: Any, *, document: int | None = None) -> None:
+    def patch(self, ops: str | bytes | bytearray | memoryview | Iterable[Any]) -> None:
         """Apply an RFC 6902 patch, all or nothing.
 
-        ``ops`` is a list of operation dicts (``{"op": "add", "path": "/a/b", "value": 1}``) or
-        JSON text. Pointers read keys by their text. On any failure the document is left
-        exactly as it was and a :class:`PatchError` names the operation and the reason. After a
-        patch that changed something, views taken before it are stale. ``document`` picks a
-        document of the stream (this handle's own by default).
+        ``ops`` is an iterable of operation dicts (``{"op": "add", "path": "/a/b",
+        "value": 1}``), or JSON text as ``str`` or bytes. Pointers read keys by their text. On
+        any failure the document is left exactly as it was and a :class:`PatchError` names the
+        operation and the reason. After a patch that changed something, views taken before it
+        are stale.
         """
-        self._apply("patch", ops, document)
+        self._apply("patch", ops)
 
-    def merge_patch(self, patch: Any, *, document: int | None = None) -> None:
-        """Apply an RFC 7396 merge patch (a JSON-shaped value; ``None`` members delete), all or
-        nothing, as :meth:`patch` does."""
-        self._apply("merge_patch", patch, document)
+    def merge_patch(self, patch: Any) -> None:
+        """Apply an RFC 7396 merge patch, all or nothing, as :meth:`patch` does.
 
-    def _apply(self, how: str, patch: Any, document: int | None) -> None:
-        d = self._d if document is None else document
-        if isinstance(d, bool) or not isinstance(d, int):
-            raise TypeError(f"document must be an integer, not {type(d).__name__}")
-        d = int.__add__(d, 0)
-        if d < 0:
-            raise PatchError(f"the stream has no document {d}", category="patch-path")
+        ``patch`` is a JSON-shaped value (``None`` members delete). A ``str`` or bytes is JSON
+        text, as for :meth:`patch`: to make the root a string, pass it as JSON (``'"x"'``).
+        """
+        self._apply("merge_patch", patch)
+
+    def _apply(self, how: str, patch: Any) -> None:
+        core, d = self._core, self._d
         if isinstance(patch, _Node):
             patch = patch.to_python()
-        core = self._core
-        if isinstance(patch, str):
-            patch = str.__str__(patch)
-        else:
-            plain = type(patch) in _PLAIN
-            patch = core.h.prepare(patch) if plain else _prepared(core, patch)
-            if hasattr(patch, "hinted") and hasattr(core.h, "reload"):
-                # A patch writes values its own way, so the hints are dropped.
-                from ._pure._prepare import restyle
+        if isinstance(patch, (str, bytes, bytearray, memoryview)):
+            patch = read_json(patch, core.limits)
+        elif how == "patch" and isinstance(patch, Iterable) and not isinstance(patch, Mapping):
+            patch = list(patch)
+        if how == "merge_patch" and Document(core, d, ())._blank():
+            try:
+                if _fill(self, how, _prepared(core, patch, pure=True)):
+                    return
+            except (EditError, LimitError) as exc:
+                if isinstance(exc, PatchError):
+                    raise
+                raise PatchError(exc.message, category=exc.category) from None
+        plain = type(patch) in _PLAIN
+        patch = core.h.prepare(patch) if plain else _prepared(core, patch)
+        if hasattr(patch, "hinted") and hasattr(core.h, "reload"):
+            # A patch writes values its own way, so the hints are dropped.
+            from ._pure._prepare import restyle
 
-                patch = core.h.prepare(restyle(patch.value, True))
+            patch = core.h.prepare(restyle(patch.value, True))
         with core.lock:
             before = core.h.version()
-            getattr(core.h, how)(min(d, sys.maxsize), patch)
+            try:
+                getattr(core.h, how)(d, patch)
+            except EditError as exc:
+                if isinstance(exc, PatchError):
+                    raise
+                raise PatchError(exc.message, category=exc.category) from None
             if core.h.version() != before:
                 core.invalidate()
 
@@ -1002,7 +1211,7 @@ def _check_pointer(pointer: Any) -> None:
     if not isinstance(pointer, str):
         raise TypeError(f"a pointer is a str, not {type(pointer).__name__}")
     if pointer and not pointer.startswith("/"):
-        raise PatchError(
+        raise EditError(
             f"a JSON Pointer must be empty or start with '/', as in '/spec/ports'; got {pointer!r}",
             category="patch-invalid",
         )
@@ -1022,9 +1231,10 @@ _DEFAULT_LIMITS = Limits()
 
 # Lets ``dumps`` write a document or a view as its current value.
 _api._NODE = _Node
+_api._DOCUMENT = Document
 
 
-def parse(data: str | bytes, *, limits: Limits | None = None) -> Document:
+def parse(data: str | bytes | bytearray | memoryview, *, limits: Limits | None = None) -> Document:
     """Read ``data`` as a lossless document.
 
     ``str(doc)`` and ``bytes(doc)`` give the input back byte for byte until it is edited, and

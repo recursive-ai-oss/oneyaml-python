@@ -21,11 +21,11 @@ The first release.
   `dict`- and `list`-like views changes only the edited value, in its own style. `Document.at`
   reads by JSON Pointer ([documents and edits](docs/guide.md#documents-and-edits)).
 - `Document.locate(path)` gives the line, column, end and comment of any node, for a pointer or a
-  path of keys as validation libraries report it; `.comment` reads a node's comment
-  ([comments and locations](docs/guide.md#comments-and-locations)). `dumps` writes a document or
-  a view as its current value, and `copy`/`deepcopy` give plain data.
-- `Document.patch` and `Document.merge_patch` apply RFC 6902 and RFC 7396 patches, all or nothing
-  ([patches](docs/guide.md#patches)).
+  path of keys as validation libraries report it; `.above`, `.eol` and `.below` read a node's comments
+  ([comments and locations](docs/guide.md#comments-and-locations)). `dumps` and `dump` write a document's
+  text and a view's value, and `copy`/`deepcopy` give plain data.
+- `Document.patch` and `Document.merge_patch` apply RFC 6902 and RFC 7396 patches, all or nothing,
+  from values or from JSON text ([patches](docs/guide.md#patches)).
 - `insert(position, key, value)` on mappings, `set_comment(key, eol=..., above=...)`, and the
   style wrappers `Literal`, `Folded`, `SingleQuoted`, `DoubleQuoted`, `Plain`, `Flow` and `Block`,
   in edits and in `dumps` ([styles, positions and comments](docs/guide.md#styles-positions-and-comments)).
@@ -33,7 +33,8 @@ The first release.
   `Limits.none()` ([limits](docs/guide.md#limits-and-untrusted-input)). Edits and patches of a
   document are held to its depth, input size and scalar size limits on both backends, and
   `Limits.key_collisions`, on in `Limits.untrusted()`, bounds how far a mapping's keys may collide.
-- `YAMLError`, a `ValueError`, with `ParseError`, `LimitError`, `PatchError` and
+- An empty or comment-only document becomes a block mapping with its first key or a merge patch.
+- `YAMLError`, a `ValueError`, with `ParseError`, `LimitError`, `EditError`, `PatchError` and
   `StaleViewError`, each with `category`, `line` and `column` ([errors](docs/guide.md#errors)).
 - A native backend built on oneyaml for Rust and a pure-Python backend, chosen at import or with
   `ONEYAML_BACKEND`; `oneyaml.backend` names the active one

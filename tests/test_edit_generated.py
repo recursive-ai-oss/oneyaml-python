@@ -329,7 +329,7 @@ def edit(rng, doc, roots):
         def note():
             node.value.append(["new", built(plain(value))])
 
-        run = lambda: doc.merge_patch(patch, document=d)  # noqa: E731
+        run = lambda: doc.documents[d].merge_patch(patch)  # noqa: E731
         return (kind, d, patch), run, note
     # A patch: add, copy or move one node to the end of a collection.
     op = rng.choice(["add", "copy", "move"])
@@ -378,7 +378,7 @@ def edit(rng, doc, roots):
             else:
                 append(copied(moved))
 
-    return (op, d, ops), lambda: doc.patch(ops, document=d), note
+    return (op, d, ops), lambda: doc.documents[d].patch(ops), note
 
 
 def copied(node):

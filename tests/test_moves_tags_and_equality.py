@@ -26,6 +26,10 @@ def patched(text, op, source, target):
 # ---- moving a block scalar -----------------------------------------------------------------------
 
 
+def comment_of(where):
+    return where.eol or where.above or where.below
+
+
 @pytest.mark.parametrize(
     "text, expected",
     [
@@ -83,8 +87,8 @@ def test_a_moved_item_goes_after_the_comment_of_the_item_before(api, request):
 def test_an_indented_comment_belongs_to_the_entry_before_it(api, request, text, above, below):
     native_differs(api, request, "the native engine reads the comment with the entry below")
     doc = oneyaml.parse(text)
-    assert doc.locate(above).comment == "# c"
-    assert doc.locate(below).comment is None
+    assert comment_of(doc.locate(above)) == "# c"
+    assert comment_of(doc.locate(below)) is None
 
 
 @pytest.mark.parametrize(
@@ -102,7 +106,7 @@ def test_other_comments_above_an_entry_stay_with_it(api, request, text):
     doc = oneyaml.parse(text)
     path = "/a/b" if text.startswith("a:\n") else "/b"
     expected = {"a: 1\n  # c\n# d\nb: 2\n": "# d"}.get(text, "# c")
-    assert doc.locate(path).comment == expected
+    assert comment_of(doc.locate(path)) == expected
 
 
 def test_writing_the_comment_above_an_entry_leaves_the_one_of_the_entry_before(api, request):

@@ -80,6 +80,7 @@ class Limits:
 
     def __init__(
         self,
+        *,
         depth: int | None = 10_000,
         alias_nodes: Budget = (10, 1_000_000),
         alias_bytes: Budget = (10, 64 * _MIB),
@@ -152,7 +153,7 @@ class Limits:
     @classmethod
     def none(cls) -> Limits:
         """No limits at all. Only for input you trust completely."""
-        return cls(None, None, None, None, None, None, None, None)
+        return cls(**dict.fromkeys(cls._FIELDS))
 
     def replace(
         self,
@@ -180,6 +181,9 @@ class Limits:
         fields = {name: getattr(self, name) for name in self._FIELDS}
         fields.update({k: v for k, v in changes.items() if v is not _KEEP})
         return Limits(**fields)
+
+    # ``copy.replace`` (Python 3.13 on) calls this.
+    __replace__ = replace
 
     _FIELDS = (
         "depth",
@@ -212,7 +216,7 @@ class Limits:
 
 
 def _rebuild(*fields) -> Limits:
-    return Limits(*fields)
+    return Limits(**dict(zip(Limits._FIELDS, fields, strict=True)))
 
 
 def _check(name: str, value: object) -> None:

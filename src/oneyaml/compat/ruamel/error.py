@@ -123,7 +123,6 @@ def convert(exc: YAMLError) -> YAMLError:
         line=exc.line,
         column=exc.column,
         offset=exc.offset,
-        events=exc.events,
     )
     new.__cause__ = exc.__cause__
     return new

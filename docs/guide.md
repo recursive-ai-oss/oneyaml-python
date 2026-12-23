@@ -184,7 +184,8 @@ print(oneyaml.loads(
 With `merge_keys`, a mapping's own entries win over merged ones, and in a list of mappings
 (`<<: [*a, *b]`) the first wins. Only a plain `<<` merges; a quoted `"<<"` is an ordinary key. A
 repeated key is still an error, and merged entries count against the alias limits. For a `!!`
-tag, `tags` takes the full form, such as `"tag:yaml.org,2002:timestamp"`. The calls to
+tag, `tags` takes `"!!timestamp"` or the full form `"tag:yaml.org,2002:timestamp"`; a key that is neither
+`!...` nor a full tag URI is a `ValueError`. The calls to
 `parse_float` and `tags` functions are what a read with them costs on top of a plain one, unless
 a result lands in a mapping key, in a `<<` value or behind an alias: such a document is read a
 slower way.
@@ -302,7 +303,7 @@ LimitError limit
 ```
 
 `Limits` is immutable. Build one with the fields you want, or change some fields of another with
-`replace`. A field set to `None` has no limit; `Limits.none()` turns every limit off and is only
+`replace` (or `copy.replace`). Every field is a keyword argument. A field set to `None` has no limit; `Limits.none()` turns every limit off and is only
 for input you trust completely.
 
 ```python
@@ -424,8 +425,36 @@ spec:
 {'spec': {'containers': [{'name': 'web', 'image': 'nginx:1.28', 'ports': [80, 443, 8080], 'env': {'MODE': 'prod'}}]}}
 ```
 
-A new entry copies the layout of its siblings, block or flow and indentation. `del`,
-`pop`, `insert`, `update` and the other methods of `dict` and `list` work on views too.
+A new entry copies the layout of its siblings, block or flow and indentation. A view has the
+methods of `MutableMapping` or `MutableSequence`: `del`, `pop`, `popitem`, `insert`, `update`,
+`setdefault`, `append`, `extend`, `+=`, `remove` and so on. `pop` and `popitem` return plain
+data, so `doc["new"] = doc.pop("old")` moves a value (as data: its comments and layout are not
+taken along). The methods of `dict` and `list` beyond those are not there: `sort`, `copy`, `|`,
+`|=`, `+`, `*`, assigning or deleting a slice, and `reversed()` of a mapping. `reverse()` is
+for a sequence of scalars only: on one that holds collections it raises `StaleViewError`
+partway, leaving the document half reversed.
+
+`Document` declares these methods for type checkers. `doc.root` is the root itself, typed as a
+`MappingView`, a `SequenceView`, a scalar or `None`, so that `isinstance` narrows it.
+
+### Empty documents
+
+An empty file, or one with nothing but comments, has no entries: `len(doc)` is 0 and
+`bool(doc)` is false. Setting a string key, or a merge patch, makes it a block mapping below
+its comments:
+
+```python
+import oneyaml
+
+doc = oneyaml.parse("# local settings\n")
+doc["port"] = 8080
+print(doc, end="")
+```
+
+```text
+# local settings
+port: 8080
+```
 
 ### Styles, positions and comments
 
@@ -439,7 +468,8 @@ a style that cannot hold the value there gives way to one that can (a block scal
 `set_comment(key, eol=..., above=...)` writes the comment at the end of an entry's line and the
 lines above it (`key` is an index in a sequence). A string replaces what is there, `None`
 removes it, and what you leave out stays. A comment that would have no place, such as one at the
-end of an item in a one-line `[...]`, is a `YAMLError` and changes nothing.
+end of an item in a one-line `[...]`, is an `EditError` of category `refused-comment` and changes
+nothing.
 
 ```python
 import oneyaml
@@ -464,9 +494,37 @@ replicas: 1 # scale here
 ports: [80, 443]
 ```
 
-Views hold no data of their own: each is a path from the root, read again on every use. After an
-edit removes or replaces the node a view stands for, using the view raises `StaleViewError`
-instead of reading whatever is there now:
+Views hold no data of their own: each is a path from the root, read again on every use. A view
+goes stale, and using it raises `StaleViewError` (an `EditError`), when an edit:
+
+- removes or replaces its node, or a collection that holds it;
+- moves its node to another position in a sequence: an item removed or inserted before it
+  strands it, though the node itself is still there;
+- is a `patch` or `merge_patch` that changed anything: every view is stale then.
+
+So take views again after an edit. To delete several items, go from the end, which moves
+nothing that is still to be visited:
+
+```python
+import oneyaml
+
+doc = oneyaml.parse("jobs:\n  - name: lint\n  - name: old\n  - name: test\n  - name: old\n")
+jobs = doc["jobs"]
+for i in reversed(range(len(jobs))):
+    if jobs[i]["name"] == "old":
+        del jobs[i]
+print(doc, end="")
+```
+
+```text
+jobs:
+  - name: lint
+  - name: test
+```
+
+To swap two collections, take them as data first:
+`doc["a"], doc["b"] = doc["b"].to_python(), doc["a"].to_python()`. A view of a node that was
+removed stays stale:
 
 ```python
 import oneyaml
@@ -508,7 +566,7 @@ no key '80'
 ```
 
 A missing path is a `KeyError` or an `IndexError`. Two keys with the same text, such as `1` and
-`"1"`, make a pointer ambiguous, and it is refused with a `PatchError` of category
+`"1"`, make a pointer ambiguous, and it is refused with an `EditError` of category
 `refused-ambiguous`.
 
 A stream of several documents is one `Document`; `doc.documents` gives each of them as a
@@ -561,16 +619,23 @@ flow !settings base Position(line=1, column=7)
 
 ### Comments and locations
 
-`.comment` on a document or a view gives the comment that belongs to the node, as written, or
-`None`: the comment at the end of its line, else the comment lines just above it. A mapping entry
-owns the comments around its key, so a collection under a key reads the comment after the colon.
-`set_comment` writes them ([styles, positions and comments](#styles-positions-and-comments)).
+A document or a view reads the comments of its node, as written, or `None`:
 
-A scalar reads as plain data and has no `.comment`. `doc.locate(path)` reports where any node is,
-scalars included, as a `Location`: the 1-based `line` and `column` where it starts, `end_line` and
-`end_column` just after it, and its `comment`. `path` is a JSON Pointer or a sequence of keys and
-indices, the form in which validation libraries such as pydantic report errors, so you can point
-at the line of a value that failed validation:
+| Property | The comment |
+|---|---|
+| `.above` | the lines above the node |
+| `.eol` | at the end of its line |
+| `.below` | indented lines directly after a block entry, which belong to it |
+
+A mapping entry owns the comments around its key, so for a collection under a key `.eol` is the
+comment after the colon. `set_comment(key, eol=..., above=...)` writes the first two
+([styles, positions and comments](#styles-positions-and-comments)), and takes what they read.
+
+A scalar reads as plain data and has no comments of its own to ask. `doc.locate(path)` reports
+where any node is, scalars included, as a `Location`: the 1-based `line` and `column` where it
+starts, `end_line` and `end_column` just after it, and `above`, `eol` and `below`. `path` is a
+JSON Pointer or a sequence of keys and indices, the form in which validation libraries such as
+pydantic report errors, so you can point at the line of a value that failed validation:
 
 ```python
 import oneyaml
@@ -585,18 +650,18 @@ ports:  # public
 env:
   MODE: prod  # or staging
 """)
-print(repr(doc.comment))
-print(repr(doc["ports"].comment))
+print(repr(doc.above))
+print(repr(doc["ports"].eol))
 print(doc.locate("/image"))
 
 loc = doc.locate(("env", "MODE"))  # a path as a validation error reports it
-print(f"line {loc.line}, column {loc.column}: {loc.comment}")
+print(f"line {loc.line}, column {loc.column}: {loc.eol}")
 ```
 
 ```text
 '# deploy settings'
 '# public'
-Location(line=4, column=8, end_line=4, end_column=15, comment='# the image to run')
+Location(line=4, column=8, end_line=4, end_column=15, above='# the image to run', eol=None, below=None)
 line 8, column 9: # or staging
 ```
 
@@ -606,11 +671,13 @@ the comments before `---` and those set apart from the content by a blank line, 
 
 ### Writing a document as data
 
-`str(doc)` is the text, comments and layout included. `oneyaml.dumps(doc)` or
-`oneyaml.dumps(view)` writes the current value in the library's default layout instead, as
-`dumps(doc.to_python())` would. `copy.copy` and `copy.deepcopy` of a document or a view give that
-plain data too, since a copy that kept writing into the same text would not be a copy; for an
-independent document, use `oneyaml.parse(bytes(doc))`.
+`str(doc)` is the text, comments and layout included, and `oneyaml.dumps(doc)` and
+`oneyaml.dump(doc, fp)` write that same text, every document of the stream. A layout option
+(`indent`, `flow`, `sort_keys` and the rest) cannot apply to it and is a `TypeError`: write
+`doc.to_python()` to lay the data out anew. A view has no text of its own, so
+`oneyaml.dumps(view)` writes its value in the library's default layout. `copy.copy` and
+`copy.deepcopy` of a document or a view give plain data, since a copy that kept writing into the
+same text would not be a copy; for an independent document, use `oneyaml.parse(bytes(doc))`.
 
 ```python
 import copy
@@ -637,8 +704,8 @@ A document always reads `<<` as an ordinary key: `merge_keys` is an option of `l
 
 ## Patches
 
-`doc.patch(ops)` applies an RFC 6902 JSON Patch: a list of operation dicts, or the same as JSON
-text. Pointers name keys by their text. A patch is all or nothing: if any operation fails, the
+`doc.patch(ops)` applies an RFC 6902 JSON Patch: an iterable of operation dicts, or the same as
+JSON text in a `str` or bytes (a request body as it arrives). Pointers name keys by their text. A patch is all or nothing: if any operation fails, the
 document is left exactly as it was and a `PatchError` names the operation by its `index`.
 
 ```python
@@ -674,8 +741,14 @@ replicas: 2
 All six operations are supported: `add`, `remove`, `replace`, `move`, `copy` and `test`. `test`
 compares by the YAML data model, so `1` does not equal `1.0`.
 
+`move` and `copy` take the value with its tags and the way its scalars are written (quotes,
+block scalars, number spellings). Its collections are laid out anew for the place they go to, and
+its comments and anchors do not come with it.
+
 `doc.merge_patch(value)` applies an RFC 7396 merge patch: members set to `None` are removed,
-mappings merge, and anything else replaces the old value whole. It is all or nothing too.
+mappings merge, and anything else replaces the old value whole. It is all or nothing too. A
+`str` or bytes given to it is JSON text, as for `patch`: `merge_patch('{"a": 1}')` merges, and
+`merge_patch('"x"')` makes the root the string `x`. Text that is not JSON is refused.
 
 ```python
 import oneyaml
@@ -697,7 +770,7 @@ server:
   workers: 4
 ```
 
-Both take `document=` to patch another document of a stream (`doc.patch(ops, document=1)`).
+To patch another document of a stream, use its handle: `doc.documents[1].patch(ops)`.
 A write through an alias, by a patch or through a view, is refused with category `refused-alias`;
 write at the anchor instead, and every alias shows the change. After a patch that changed anything, views taken before it are
 stale; the `Document` itself stays valid.
@@ -712,16 +785,17 @@ of problem it is:
 |---|---|
 | `ParseError` | the text is not valid YAML: a syntax or encoding error, a duplicate key, a tag that cannot apply |
 | `LimitError` | the input goes past a [limit](#limits-and-untrusted-input) |
-| `PatchError` | a patch or an edit is refused, or a pointer is ambiguous or malformed; the document is unchanged |
-| `StaleViewError` | a view is used after an edit removed or replaced its node |
+| `EditError` | an edit is refused, or a pointer is ambiguous or malformed; the document is unchanged |
+| `PatchError`, an `EditError` | `patch` or `merge_patch` cannot be applied; the document is unchanged |
+| `StaleViewError`, an `EditError` | a view is used after an edit removed, replaced or moved its node |
 | `YAMLError` itself | anything else, such as several documents given to `loads` |
 
 Each error has `category` (`syntax`, `encoding`, `duplicate-key`, `unresolved-tag`, `limit`,
-`other`, and for patches `patch-path`, `patch-test`, `patch-invalid`, `refused-alias`,
-`refused-ambiguous`), `line` and `column` (1-based; `None` when the problem has no place in the
+`other`, and for edits and patches `patch-path`, `patch-test`, `patch-invalid`, `refused-alias`,
+`refused-ambiguous`, `refused-comment` and `stale-view`), `line` and `column` (1-based; `None` when the problem has no place in the
 text), `offset` and `message`, and `source`, the file's name, when `load` read a named file. A
-`PatchError` also has `index`, the failing operation of a patch (`None` for a merge patch or an
-edit).
+`PatchError` also has `index`, the failing operation of a patch (`None` for a merge patch).
+A wrong argument type is a `TypeError`, not an `EditError`.
 
 ```python
 import oneyaml

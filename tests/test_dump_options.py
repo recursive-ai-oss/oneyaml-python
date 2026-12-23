@@ -135,7 +135,7 @@ def test_deep_values_do_not_recurse(api):
 
 def test_dumps_writes_a_document_and_its_views(api):
     doc = oneyaml.parse("a:\n  b: 1  # c\nl: [1, 2]\n")
-    assert oneyaml.dumps(doc) == "a:\n  b: 1\nl:\n- 1\n- 2\n"
+    assert oneyaml.dumps(doc) == "a:\n  b: 1  # c\nl: [1, 2]\n"
     assert oneyaml.dumps(doc["a"]) == "b: 1\n"
     assert oneyaml.dumps(doc["l"], flow=True) == "[1, 2]\n"
     assert oneyaml.dumps_all([doc["a"], doc["l"]]) == "b: 1\n---\n- 1\n- 2\n"

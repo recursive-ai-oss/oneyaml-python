@@ -45,7 +45,7 @@ def _apply(text, shape, backend, op, which):
             case "replace":
                 view["k"] = "z"
             case "patch-add":
-                doc.patch(
+                doc.documents[which].patch(
                     [
                         {
                             "op": "add",
@@ -53,12 +53,11 @@ def _apply(text, shape, backend, op, which):
                             "value": "z",
                         }
                     ],
-                    document=which,
                 )
             case "patch-remove":
-                doc.patch([{"op": "remove", "path": "/k"}], document=which)
+                doc.documents[which].patch([{"op": "remove", "path": "/k"}])
             case "merge-patch":
-                doc.merge_patch({"w": 1}, document=which)
+                doc.documents[which].merge_patch({"w": 1})
     except YAMLError as err:
         return ("error", type(err).__name__, err.category)
     except (KeyError, IndexError, TypeError) as err:

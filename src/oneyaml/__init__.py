@@ -28,7 +28,7 @@ from ._document import (
     StaleViewError,
     parse,
 )
-from ._errors import LimitError, ParseError, PatchError, YAMLError
+from ._errors import EditError, LimitError, ParseError, PatchError, YAMLError
 from ._limits import Limits
 from ._styles import Block, DoubleQuoted, Flow, Folded, Literal, Plain, SingleQuoted
 from ._types import FrozenMapping, Tagged
@@ -42,6 +42,7 @@ __all__ = [
     "Block",
     "Document",
     "DoubleQuoted",
+    "EditError",
     "Flow",
     "Folded",
     "Literal",

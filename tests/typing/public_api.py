@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 from typing import Any
 
@@ -79,3 +80,35 @@ def compat(text: str) -> None:
     yaml = ruamel.YAML(typ="safe")
     yaml.load(text)
     yaml.dump({"a": 1}, io.StringIO())
+
+
+class Sink:
+    def write(self, text: str) -> None: ...
+
+
+def document_methods(doc: Document) -> None:
+    doc.keys()
+    doc.append(1)
+    doc.insert(0, "k", 1)
+    doc.insert(0, 1)
+    doc.update({"a": 1})
+    # Each ignore is an error if the checker stops refusing the line.
+    doc.ptach([])  # type: ignore[attr-defined]
+    doc.at("/a", document=0)  # type: ignore[call-arg]
+    Limits(10)  # type: ignore[call-arg]
+    root = doc.root
+    if isinstance(root, oneyaml.MappingView):
+        root.keys()
+    elif isinstance(root, oneyaml.SequenceView):
+        root.append(1)
+
+
+def wide_parameters(doc: Document) -> None:
+    oneyaml.parse(bytearray(b"a: 1"))
+    oneyaml.loads(memoryview(b"a: 1"))
+    with gzip.open("x.gz") as packed:
+        oneyaml.load(packed)
+    oneyaml.dump(1, Sink())
+    doc.dump(Sink())
+    doc.patch(op for op in [{"op": "remove", "path": "/a"}])
+    doc.merge_patch(b"{}")

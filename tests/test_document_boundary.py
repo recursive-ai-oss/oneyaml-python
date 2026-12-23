@@ -10,7 +10,7 @@ from collections.abc import Sequence
 import pytest
 
 import oneyaml
-from oneyaml import LimitError, Limits, PatchError, StaleViewError, YAMLError
+from oneyaml import EditError, LimitError, Limits, PatchError, StaleViewError, YAMLError
 
 # ---- no code of the caller's runs while the stream is locked ------------------------------------
 
@@ -193,6 +193,9 @@ def test_a_patch_text_is_read_under_the_documents_limits(api):
     doc = oneyaml.parse("a: 1\n", limits=Limits.untrusted())
     with pytest.raises(PatchError) as e:
         doc.patch(text)
+    assert e.value.category == "patch-invalid"  # anchors and aliases are not JSON
+    with pytest.raises(PatchError) as e:
+        doc.patch("[" * 1001 + "]" * 1001)
     assert e.value.category == "limit"
     assert str(doc) == "a: 1\n"
 
@@ -329,6 +332,6 @@ def test_a_lone_surrogate_names_no_key(api):
     assert "\ud800" not in doc
     with pytest.raises(KeyError):
         doc["\ud800"] = 1
-    with pytest.raises(PatchError) as e:
+    with pytest.raises(EditError) as e:
         doc.at("/\ud800")
     assert e.value.category == "patch-invalid"

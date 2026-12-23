@@ -213,10 +213,10 @@ def test_set_comment_on_items_and_nested_entries(api):
 def test_a_written_comment_is_what_comment_reads(api):
     doc = oneyaml.parse("a:\n  b: 1\n")
     doc.set_comment("a", above="one\ntwo")
-    assert doc["a"].comment == "# one\n# two"
-    doc.set_comment("a", eol=doc["a"].comment.split("\n")[0])
-    assert doc["a"].comment == "# one"
-    assert doc.locate("/a").comment == "# one"
+    assert doc["a"].above == "# one\n# two"
+    doc.set_comment("a", eol=doc["a"].above.split("\n")[0])
+    assert doc["a"].eol == "# one"
+    assert doc.locate("/a").eol == "# one"
 
 
 @pytest.mark.parametrize(
@@ -233,7 +233,7 @@ def test_a_comment_with_no_place_is_refused(api, src, key, changes):
     doc = oneyaml.parse(src)
     with pytest.raises(YAMLError) as e:
         doc.set_comment(key, **changes)
-    assert e.value.category == "other"
+    assert e.value.category == "refused-comment"
     assert str(doc) == src
 
 

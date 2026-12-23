@@ -1,8 +1,9 @@
-"""``Document.locate`` and ``.comment`` on the edges: comments that belong to a value, user code
+"""``Document.locate`` and comments on the edges: comments that belong to a value, user code
 that runs while a path is read, one walk per call, block scalar ends, byte order marks,
 anchored roots after an edit, and huge sequence steps."""
 
 import threading
+from dataclasses import astuple
 
 import pytest
 
@@ -25,7 +26,8 @@ from oneyaml import Limits, Location
 )
 def test_a_value_reads_the_comments_the_entry_gives_it(api, text, path, comment):
     doc = oneyaml.parse(text)
-    assert doc.locate(path).comment == comment
+    where = doc.locate(path)
+    assert (where.eol or where.above or where.below) == comment
 
 
 # ---- user code never runs under the stream's lock ----------------------------------------------
@@ -90,7 +92,7 @@ def test_a_negative_step_counts_from_the_end_in_the_same_walk(api):
     doc = oneyaml.parse("a:\n  - x\n  - y\n  - z\n")
     counting = Counting(doc._core.h)
     doc._core.h = counting
-    assert doc.locate(("a", -1)) == Location(4, 5, 4, 6)
+    assert doc.locate(("a", -1)) == Location(line=4, column=5, end_line=4, end_column=6)
     assert counting.calls.count("locate") == 1
     assert "length" not in counting.calls
 
@@ -112,12 +114,12 @@ def test_a_negative_step_counts_from_the_end_in_the_same_walk(api):
 )
 def test_a_block_scalar_ends_after_its_last_content_character(api, text, path, span):
     doc = oneyaml.parse(text)
-    assert tuple(doc.locate(path))[:4] == span
+    assert astuple(doc.locate(path))[:4] == span
 
 
 def test_a_collection_ends_where_its_last_block_scalar_does(api):
     doc = oneyaml.parse("a:\n  b: |\n    x\n     \n")
-    assert tuple(doc.locate("/a"))[2:4] == tuple(doc.locate("/a/b"))[2:4]
+    assert astuple(doc.locate("/a"))[2:4] == astuple(doc.locate("/a/b"))[2:4]
 
 
 # ---- byte order marks and anchored roots -------------------------------------------------------
@@ -125,11 +127,13 @@ def test_a_collection_ends_where_its_last_block_scalar_does(api):
 
 def test_a_byte_order_mark_that_begins_a_later_document_is_no_column(api):
     doc = oneyaml.parse("a: 1\n...\n\ufeffb: 2\n")
-    assert doc.locate(("b",), document=1) == Location(3, 4, 3, 5)
+    assert doc.documents[1].locate(("b",)) == Location(line=3, column=4, end_line=3, end_column=5)
 
 
 def test_a_byte_order_mark_at_the_start_of_the_stream_is_no_column(api):
-    assert oneyaml.parse("\ufeffa: 1\n").locate("/a") == Location(1, 4, 1, 5)
+    assert oneyaml.parse("\ufeffa: 1\n").locate("/a") == Location(
+        line=1, column=4, end_line=1, end_column=5
+    )
 
 
 def test_an_anchored_root_replaced_by_a_collection_starts_at_its_anchor(impl):

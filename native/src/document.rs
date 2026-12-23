@@ -494,31 +494,33 @@ fn last_leaf(mut n: NodeRef<'_>) -> NodeRef<'_> {
     }
 }
 
-/// The comment a node owns, as written: trailing comments, else leading ones. A mapping entry
+/// `(above, eol, below)`: the comments a node owns, as written: leading ones and trailing ones;
+/// the engine tells no indented ones apart, so `below` is always none. A mapping entry
 /// keeps its comments with its key, so the value of an entry reads those first, then the ones
 /// the engine attached to the value itself (a comment above a value on its own line, or above
 /// the `:` of an explicit entry). The root also has the document's header.
-fn comment_of(doc: &Document, n: NodeRef<'_>, is_root: bool) -> Option<String> {
+type Comments = (Option<String>, Option<String>, Option<String>);
+
+fn comment_of(doc: &Document, n: NodeRef<'_>, is_root: bool) -> Comments {
     let pick = |list: &[oneyaml::Comment]| {
         let v: Vec<&str> = list.iter().map(|c| c.raw()).collect();
         (!v.is_empty()).then(|| v.join("\n"))
     };
-    let of = |id| {
-        doc.comments(id)
-            .ok()
-            .and_then(|c| pick(c.trailing()).or_else(|| pick(c.leading())))
+    let of = |id| match doc.comments(id) {
+        Ok(c) => (pick(c.leading()), pick(c.trailing())),
+        Err(_) => (None, None),
     };
-    let mut comment = n.key().and_then(|k| of(k.id()));
-    if comment.is_none() {
-        comment = of(n.id());
-    }
-    if comment.is_none()
+    let (mut above, mut eol) = n.key().map_or((None, None), |k| of(k.id()));
+    let (value_above, value_eol) = of(n.id());
+    above = above.or(value_above);
+    eol = eol.or(value_eol);
+    if above.is_none()
         && is_root
         && let Ok(h) = doc.header()
     {
-        comment = pick(&h);
+        above = pick(&h);
     }
-    comment
+    (above, eol, None)
 }
 
 // ---- engine errors -----------------------------------------------------------------------------

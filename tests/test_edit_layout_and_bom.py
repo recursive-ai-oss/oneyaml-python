@@ -68,7 +68,7 @@ def test_a_mark_that_starts_a_prefix_line_is_zero_width_for_locate(api):
         doc = oneyaml.parse(text)
         last = len(oneyaml.loads_all(text)) - 1
         path = "/a" if last == 0 else "/b"
-        loc = doc.locate(path, document=last)
+        loc = doc.documents[last].locate(path)
         assert loc.column == 4, text
 
 

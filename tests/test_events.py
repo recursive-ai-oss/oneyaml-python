@@ -67,7 +67,7 @@ def test_error_carries_the_events_before_it(api):
         api.events_text("a: [1, 2\nb: 3\n")
     err = e.value
     assert err.category == "syntax"
-    assert err.events[:5] == ["+STR", "+DOC", "+MAP", "=VAL :a", "+SEQ []"]
+    assert err._events[:5] == ["+STR", "+DOC", "+MAP", "=VAL :a", "+SEQ []"]
     assert (err.line, err.column) == (2, 1)
 
 
@@ -75,5 +75,5 @@ def test_encoding_error_has_empty_events(api):
     with pytest.raises(YAMLError) as e:
         api.events_text(b"\xff\xfe\xfd")
     assert e.value.category == "encoding"
-    assert e.value.events == []
+    assert e.value._events == []
     assert (e.value.line, e.value.column) == (1, 1)

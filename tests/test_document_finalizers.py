@@ -19,7 +19,7 @@ READS = {
     "keys": lambda doc: list(doc),
     "pointer": lambda doc: doc.at("/k").to_python(),
     "locate": lambda doc: doc.locate(("list", 0)),
-    "info": lambda doc: (doc["list"].position, doc["list"].comment, doc["list"].style),
+    "info": lambda doc: (doc["list"].position, doc["list"].eol, doc["list"].style),
 }
 
 

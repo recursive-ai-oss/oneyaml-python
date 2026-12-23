@@ -47,7 +47,7 @@ def events_text(data: bytes | str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[s
         events = parse_events(text, max_depth)
     except YAMLError as exc:
         raw = exc.__dict__.pop("raw_events", None)
-        exc.events = render(raw) if raw is not None else []
+        exc._events = render(raw) if raw is not None else []
         raise
     return render(events)
 

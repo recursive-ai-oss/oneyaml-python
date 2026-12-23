@@ -1,19 +1,20 @@
-"""``Document.locate``, ``.comment`` on mapping values and the root, and the small surface fixes
+"""``Document.locate``, comments on mapping values and the root, and the small surface fixes
 (error classes, pointer errors, names kept private)."""
 
 import importlib
+from dataclasses import astuple
 
 import pytest
 
 import oneyaml
-from oneyaml import Document, Location, PatchError, YAMLError, _api
+from oneyaml import Document, EditError, Location, YAMLError, _api
 
 
 def test_locate_a_scalar_by_pointer_and_by_path(api):
     doc = oneyaml.parse("name: billing\nport: eighty\nitems:\n  - a: 1\n  - b: two\n")
-    assert doc.locate("/port") == Location(2, 7, 2, 13)
+    assert doc.locate("/port") == Location(line=2, column=7, end_line=2, end_column=13)
     assert doc.locate(("port",)) == doc.locate("/port")
-    assert doc.locate(["items", 1, "b"]) == Location(5, 8, 5, 11)
+    assert doc.locate(["items", 1, "b"]) == Location(line=5, column=8, end_line=5, end_column=11)
     assert doc.locate("/items/1/b") == doc.locate(("items", 1, "b"))
     assert doc.locate(("items", -1, "b")) == doc.locate("/items/1/b")
     assert doc.locate(()) == doc.locate("")
@@ -22,37 +23,43 @@ def test_locate_a_scalar_by_pointer_and_by_path(api):
 
 def test_locate_gives_the_start_and_the_end(api):
     doc = oneyaml.parse("a:\n  b: [1, 2]\n  c: |\n    text\n    more\nd: 'q'\n")
-    assert tuple(doc.locate("/a"))[:4] == (2, 3, 5, 9)
-    assert tuple(doc.locate("/a/b"))[:4] == (2, 6, 2, 12)
-    assert tuple(doc.locate("/a/c"))[:4] == (3, 6, 5, 9)
-    assert tuple(doc.locate("/d"))[:4] == (6, 4, 6, 7)
+    assert astuple(doc.locate("/a"))[:4] == (2, 3, 5, 9)
+    assert astuple(doc.locate("/a/b"))[:4] == (2, 6, 2, 12)
+    assert astuple(doc.locate("/a/c"))[:4] == (3, 6, 5, 9)
+    assert astuple(doc.locate("/d"))[:4] == (6, 4, 6, 7)
 
 
 def test_columns_count_characters_and_skip_the_byte_order_mark(api):
-    assert oneyaml.parse("a: ünï\nb: x\n").locate("/b") == Location(2, 4, 2, 5)
-    assert oneyaml.parse("\ufeffa: 1\nb: 2\n").locate("/a") == Location(1, 4, 1, 5)
-    assert oneyaml.parse("a: 1\r\nb: 22\r\n").locate("/b") == Location(2, 4, 2, 6)
+    assert oneyaml.parse("a: ünï\nb: x\n").locate("/b") == Location(
+        line=2, column=4, end_line=2, end_column=5
+    )
+    assert oneyaml.parse("\ufeffa: 1\nb: 2\n").locate("/a") == Location(
+        line=1, column=4, end_line=1, end_column=5
+    )
+    assert oneyaml.parse("a: 1\r\nb: 22\r\n").locate("/b") == Location(
+        line=2, column=4, end_line=2, end_column=6
+    )
 
 
 def test_locate_in_the_other_documents_of_a_stream(api):
     doc = oneyaml.parse("a: 1\n---\nb: 2\n")
-    assert doc.locate("/b", document=1) == Location(3, 4, 3, 5)
-    assert doc.documents[1].locate("/b") == Location(3, 4, 3, 5)
+    assert doc.documents[1].locate("/b") == Location(line=3, column=4, end_line=3, end_column=5)
+    assert doc.documents[1].locate("/b") == Location(line=3, column=4, end_line=3, end_column=5)
     with pytest.raises(IndexError):
-        doc.locate("/b", document=2)
+        doc.documents[2]
 
 
 def test_locate_matches_the_position_of_a_view_and_follows_edits(api):
     doc = oneyaml.parse("a:\n  b: 1\nc: 2\n")
     assert doc.locate("/a").line == doc["a"].position.line
     doc["a"]["b"] = 100
-    assert doc.locate("/c") == Location(3, 4, 3, 5)
-    assert doc.locate("/a/b") == Location(2, 6, 2, 9)
+    assert doc.locate("/c") == Location(line=3, column=4, end_line=3, end_column=5)
+    assert doc.locate("/a/b") == Location(line=2, column=6, end_line=2, end_column=9)
 
 
 def test_locate_names_an_alias_where_it_is_written(api):
     doc = oneyaml.parse("a: &x 1\nb: *x\n")
-    assert doc.locate("/b") == Location(2, 4, 2, 6)
+    assert doc.locate("/b") == Location(line=2, column=4, end_line=2, end_column=6)
 
 
 @pytest.mark.parametrize(
@@ -79,10 +86,10 @@ def test_locate_arguments(api):
         doc.locate(5)
     with pytest.raises(TypeError):
         doc.locate(b"/a")
-    with pytest.raises(PatchError, match="must be empty or start with '/'"):
+    with pytest.raises(EditError, match="must be empty or start with '/'"):
         doc.locate("a")
     with pytest.raises(TypeError):
-        doc.locate("/a", document="0")
+        doc.locate("/a", document=0)
 
 
 @pytest.mark.native_only
@@ -111,7 +118,7 @@ def test_locate_on_the_two_backends_agree():
                 try:
                     doc = oneyaml.parse(text)
                     d = len(doc.documents) - 1 if "---" in text else 0
-                    seen.append(tuple(doc.locate(pointer, document=d)))
+                    seen.append(astuple(doc.documents[d].locate(pointer)))
                 finally:
                     _api._impl = old
             assert seen[0] == seen[1], (text, pointer)
@@ -126,7 +133,8 @@ def comments(doc):
     h = doc._core.h
 
     def go(d, path):
-        got = h.info(d, path)[3]
+        above, eol, below = h.info(d, path)[3]
+        got = eol or above or below
         if got is not None:
             out[(d, "/".join(path))] = got
         kind = h.kind(d, path)
@@ -142,18 +150,22 @@ def comments(doc):
     return out
 
 
+def comment_of(node):
+    return node.eol or node.above or node.below
+
+
 def test_a_mapping_value_reads_the_comment_after_it(api):
     doc = oneyaml.parse("a: [1, 2]  # nums\nname: billing   # keep in sync\nport: 80\n")
-    assert doc["a"].comment == "# nums"
-    assert doc.locate("/name").comment == "# keep in sync"
-    assert doc.locate("/port").comment is None
+    assert doc["a"].eol == "# nums"
+    assert doc.locate("/name").eol == "# keep in sync"
+    assert comment_of(doc.locate("/port")) is None
     assert comments(doc) == {(0, "a"): "# nums", (0, "name"): "# keep in sync"}
 
 
 def test_a_mapping_value_reads_the_comment_above_its_key(api):
     doc = oneyaml.parse("a: 1\n# about b\nb:\n  x: 1\n\n# first\n\n# about c\nc: 3\n")
-    assert doc["b"].comment == "# about b"
-    assert doc.locate("/c").comment == "# first\n# about c"
+    assert doc["b"].above == "# about b"
+    assert doc.locate("/c").above == "# first\n# about c"
 
 
 def test_a_block_value_reads_the_comment_after_the_colon(api):
@@ -161,33 +173,33 @@ def test_a_block_value_reads_the_comment_after_the_colon(api):
         "a:  # on the key line\n  x: 1\nb: |  # header\n  text\n"
         "c: &n  # anchored\n  y: 1\nd:  # empty\n"
     )
-    assert doc["a"].comment == "# on the key line"
-    assert doc.locate("/b").comment == "# header"
-    assert doc["c"].comment == "# anchored"
-    assert doc.locate("/d").comment == "# empty"
+    assert doc["a"].eol == "# on the key line"
+    assert doc.locate("/b").eol == "# header"
+    assert doc["c"].eol == "# anchored"
+    assert doc.locate("/d").eol == "# empty"
 
 
 def test_the_comment_above_the_first_entry_belongs_to_it(api):
     doc = oneyaml.parse("# header\nx: 1\n")
-    assert doc.locate("/x").comment == "# header"
-    assert doc.comment is None
+    assert doc.locate("/x").above == "# header"
+    assert comment_of(doc) is None
 
 
 def test_the_root_reads_the_document_header(api):
-    assert oneyaml.parse("# header\n\nx: 1\n").comment == "# header"
-    assert oneyaml.parse("# one\n# two\n\nx: 1\ny: 2\n").comment == "# one\n# two"
-    assert oneyaml.parse("--- # on the marker\na: 1\n").comment == "# on the marker"
-    assert oneyaml.parse("# before\n---\na: 1\n").comment == "# before"
-    assert oneyaml.parse("# above\n\nx\n").comment == "# above"
-    assert oneyaml.parse("x # after\n").comment == "# after"
-    assert oneyaml.parse("a: 1\n").comment is None
+    assert oneyaml.parse("# header\n\nx: 1\n").above == "# header"
+    assert oneyaml.parse("# one\n# two\n\nx: 1\ny: 2\n").above == "# one\n# two"
+    assert oneyaml.parse("--- # on the marker\na: 1\n").above == "# on the marker"
+    assert oneyaml.parse("# before\n---\na: 1\n").above == "# before"
+    assert oneyaml.parse("# above\n\nx\n").above == "# above"
+    assert oneyaml.parse("x # after\n").eol == "# after"
+    assert comment_of(oneyaml.parse("a: 1\n")) is None
 
 
 def test_the_comment_of_a_deeper_block_end_is_not_the_next_entrys(api):
     doc = oneyaml.parse("a:\n  x: 1\n  # closes a\nb: 2\n")
-    assert doc.locate("/b").comment is None
-    assert doc.locate("/a/x").comment is None
-    assert doc["a"].comment is None
+    assert comment_of(doc.locate("/b")) is None
+    assert comment_of(doc.locate("/a/x")) is None
+    assert comment_of(doc["a"]) is None
 
 
 def test_a_sequence_item_reads_its_own_comments(api, request):
@@ -236,9 +248,9 @@ def test_comments_agree_between_the_backends():
 # ---- errors and surface ------------------------------------------------------------------------
 
 
-def test_an_edit_that_is_refused_is_a_patch_error(api):
+def test_an_edit_that_is_refused_is_an_edit_error(api):
     doc = oneyaml.parse("defaults: &d {a: 1}\njob: *d\n")
-    with pytest.raises(PatchError) as info:
+    with pytest.raises(EditError) as info:
         del doc["defaults"]
     assert info.value.category == "refused-alias"
     assert isinstance(info.value, YAMLError) and isinstance(info.value, ValueError)
@@ -249,7 +261,7 @@ def test_a_pointer_that_does_not_start_with_a_slash_says_so(api):
     doc = oneyaml.parse("spec: {x: 1}\n")
     with pytest.raises(ValueError, match="must be empty or start with '/'") as info:
         doc.at("spec/x")
-    assert isinstance(info.value, PatchError) and info.value.category == "patch-invalid"
+    assert isinstance(info.value, EditError) and info.value.category == "patch-invalid"
     with pytest.raises(TypeError):
         doc.at(3)
     assert doc.at("/spec/x") == 1

@@ -67,7 +67,7 @@ def test_a_key_of_the_callers_type_runs_no_code_under_the_lock(doc, make):
     view[key] = "new"
     assert view[key] == "new"
     view.set_comment(key, eol="c")
-    assert doc.locate(["m", key]).comment == "# c"
+    assert doc.locate(["m", key]).eol == "# c"
     view[key] = value
     del view[key]
     assert key not in view
@@ -83,10 +83,10 @@ def test_positions_of_the_callers_type_run_no_code_under_the_lock(doc):
     view.insert(Int(-1), 5)
     del view[Int(0)]
     assert view == [2, 5, 4]
-    assert doc.documents[Int(0)].at(Str("/l/0"), document=Int(0)) == 2
-    assert doc.locate(Str("/l"), document=Int(0)).line == 11
-    doc.patch(Str('[{"op": "remove", "path": "/l/0"}]'), document=Int(0))
-    doc.merge_patch({"z": 1}, document=Int(0))
+    assert doc.documents[Int(0)].at(Str("/l/0")) == 2
+    assert doc.locate(Str("/l")).line == 11
+    doc.patch(Str('[{"op": "remove", "path": "/l/0"}]'))
+    doc.merge_patch({"z": 1})
     assert SEEN == []
 
 

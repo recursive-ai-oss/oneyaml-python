@@ -6,7 +6,7 @@ import pickle
 import pytest
 
 import oneyaml
-from oneyaml import PatchError, StaleViewError, YAMLError
+from oneyaml import EditError, PatchError, StaleViewError, YAMLError
 
 TEXT = "# deploy settings\nname: api\nreplicas: 2  # raised by the release job\n"
 
@@ -256,7 +256,7 @@ def test_a_merge_patch_that_is_not_an_object_replaces_the_document(api):
     doc = oneyaml.parse("a: 1\n")
     doc.merge_patch([1, 2])
     assert doc.to_python() == [1, 2]
-    doc.merge_patch("text")
+    doc.merge_patch('"text"')
     assert doc.to_python() == "text"
 
 
@@ -287,15 +287,6 @@ def test_a_merge_patch_value_that_cannot_be_yaml_is_a_type_error(api):
 STREAM = "a: 1\n---\nb: 2  # two\n---\nc: 3\n"
 
 
-def test_the_document_argument_picks_the_document(api):
-    doc = oneyaml.parse(STREAM)
-    doc.patch([{"op": "replace", "path": "/b", "value": 9}], document=1)
-    assert str(doc) == "a: 1\n---\nb: 9  # two\n---\nc: 3\n"
-    doc.merge_patch({"c": None, "d": 4}, document=2)
-    assert doc.documents[2].to_python() == {"d": 4}
-    assert doc.documents[0].to_python() == {"a": 1}
-
-
 def test_a_handle_from_documents_patches_its_own_document(api):
     doc = oneyaml.parse(STREAM)
     doc.documents[1].patch([{"op": "add", "path": "/x", "value": 1}])
@@ -303,23 +294,12 @@ def test_a_handle_from_documents_patches_its_own_document(api):
     assert doc.to_python() == {"a": 1}
 
 
-def test_a_document_that_is_not_there_is_a_patch_path_error(api):
+def test_there_is_no_document_argument(api):
     doc = oneyaml.parse(STREAM)
-    e = failing(doc, doc.patch, [{"op": "add", "path": "/x", "value": 1}], document=7)
-    assert e.category == "patch-path"
-    e = failing(doc, doc.merge_patch, {"x": 1}, document=2**80)
-    assert e.category == "patch-path"
-
-
-def test_bad_document_arguments(api):
-    doc = oneyaml.parse(STREAM)
-    with pytest.raises(TypeError):
-        doc.patch([], document="1")
-    with pytest.raises(TypeError):
-        doc.patch([], document=True)
-    with pytest.raises(PatchError) as e:
-        doc.patch([], document=-1)
-    assert e.value.category == "patch-path"
+    for call, arg in ((doc.patch, []), (doc.merge_patch, {}), (doc.at, "/a"), (doc.locate, "/a")):
+        with pytest.raises(TypeError):
+            call(arg, document=0)
+    assert str(doc) == STREAM
 
 
 # ---- views after a patch ----------------------------------------------------------------------
@@ -359,6 +339,6 @@ def test_a_patch_of_tests_only_leaves_views_good(api):
 
 def test_at_refuses_a_pointer_two_keys_match(api):
     doc = oneyaml.parse('1: int\n"1": text\n')
-    with pytest.raises(PatchError) as e:
+    with pytest.raises(EditError) as e:
         doc.at("/1")
     assert e.value.category == "refused-ambiguous"

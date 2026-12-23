@@ -9,10 +9,10 @@ import pytest
 import oneyaml
 from oneyaml import (
     Document,
+    EditError,
     LimitError,
     Limits,
     MappingView,
-    PatchError,
     SequenceView,
     StaleViewError,
     Tagged,
@@ -294,7 +294,7 @@ def test_pointers(api):
         doc.at("/spec/containers/5")
     # A pointer that is not one is a patch error, as it is for a patch.
     for bad in ("spec", "/a~2", "/a~"):
-        with pytest.raises(PatchError) as e:
+        with pytest.raises(EditError) as e:
             doc.at(bad)
         assert e.value.category == "patch-invalid"
     with pytest.raises(TypeError):
@@ -311,7 +311,7 @@ def test_node_facts(api):
     assert (a.style, a.anchor, a.tag) == ("block", "x", "tag:yaml.org,2002:map")
     assert a.position == (1, 4) and a.position.line == 1
     assert doc["b"].style == "flow" and doc["b"].anchor is None and doc["b"].tag is None
-    assert doc["d"].comment == "# above" or doc["d"].comment is None
+    assert doc["d"].above == "# above" or doc["d"].above is None
     assert doc["e"].style == "alias" or doc["e"].anchor is None
     assert doc.style == "block" and doc.position == (1, 1)
     assert doc["d"].position == (6, 3)
@@ -740,11 +740,10 @@ def test_documents_of_a_stream(api):
     doc.documents[0]["c"] = 4
     assert str(doc) == "a: 1\nc: 4\n---\nb: 3  # two\n---\n- x\n- yy\n"
     assert doc.documents[1].at("/b") == 3
-    assert doc.at("/b", document=1) == 3
     with pytest.raises(IndexError):
         doc.documents[3]
-    with pytest.raises(IndexError):
-        doc.at("/b", document=7)
+    with pytest.raises(TypeError):
+        doc.at("/b", document=1)
 
 
 def test_an_edit_in_one_document_leaves_the_others_byte_identical(api):

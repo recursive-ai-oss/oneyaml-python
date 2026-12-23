@@ -8,12 +8,14 @@ Python values or the text (the type mapping is described in the package document
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Callable, Iterable, Mapping
-from typing import IO, Any
+from typing import Any
 
 from ._convert import FROZENDICT, convert
 from ._errors import YAMLError
 from ._limits import Limits
+from ._protocols import SupportsRead, SupportsWrite
 from ._styles import refused_wrapper
 
 __all__ = ["dump", "dump_all", "dumps", "dumps_all", "load", "load_all", "loads", "loads_all"]
@@ -24,8 +26,32 @@ _impl: Any = None
 # The class of documents and their views; the document module sets it when it is imported (it
 # imports this module, so this one cannot import it).
 _NODE: Any = None
+_DOCUMENT: Any = ()  # likewise: the class of documents alone
 
 _DEFAULT_LIMITS = Limits()
+
+
+class _DefaultIndent(int):
+    """The indent of ``dumps`` when none is asked for, told apart from an explicit 2."""
+
+
+_INDENT = _DefaultIndent(2)
+
+# A whole tag URI starts with its scheme: ``tag:example.com,2000:x``.
+_TAG_URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:\S+").fullmatch
+
+
+def _full_tag(tag: str) -> str:
+    """The form of a key of ``tags`` that nodes are matched by."""
+    tag = str.__str__(tag)
+    if tag.startswith("!!"):
+        if len(tag) > 2:
+            return "tag:yaml.org,2002:" + tag[2:]
+    elif tag.startswith("!") or _TAG_URI(tag):
+        return tag
+    raise ValueError(
+        f"tags has the key {tag!r}, which is no tag: write '!name', '!!name' or a full tag URI"
+    )
 
 
 def _call(
@@ -66,12 +92,17 @@ def _load_with(
     if tags is not None:
         if not isinstance(tags, Mapping):
             raise TypeError(f"tags must be a mapping, not {type(tags).__name__}")
+        named: dict[str, Any] = {}
         for tag, make in tags.items():
             if not isinstance(tag, str):
                 raise TypeError(f"tags has a key that is not a str: {tag!r}")
             if not callable(make):
                 raise TypeError(f"tags[{tag!r}] must be callable, not {type(make).__name__}")
-        tags = dict(tags)
+            full = _full_tag(tag)
+            if full in named:
+                raise ValueError(f"tags names {full!r} twice")
+            named[full] = make
+        tags = named
     from ._pure._construct import load, load_with
 
     native = getattr(_impl, "load_options", None)
@@ -104,7 +135,7 @@ def _load_with(
 
 
 def loads(
-    data: str | bytes,
+    data: str | bytes | bytearray | memoryview,
     *,
     limits: Limits | None = None,
     merge_keys: bool = False,
@@ -131,9 +162,9 @@ def loads(
         parse_float: called with the text of each finite float (``"1.10"``) in place of
             ``float``, as in :func:`json.loads`: ``parse_float=decimal.Decimal`` keeps the
             digits. ``.inf`` and ``.nan`` stay floats.
-        tags: maps a tag (``"!env"``; the full form for ``!!`` tags) to a function that gets the
-            node's plain content (text, list or dict) and returns the value to put in place of
-            the :class:`Tagged`. Only the tags named are touched; nothing is constructed
+        tags: maps a tag (``"!env"``, ``"!!timestamp"`` or a full tag URI) to a function that
+            gets the node's plain content (text, list or dict) and returns the value to put in
+            place of the :class:`Tagged`. Only the tags named are touched; nothing is constructed
             otherwise. Exceptions raised by the functions reach the caller as they are.
 
     Reading with ``merge_keys``, ``parse_float`` or ``tags`` costs more than a plain ``loads``
@@ -158,7 +189,7 @@ def loads(
 
 
 def loads_all(
-    data: str | bytes,
+    data: str | bytes | bytearray | memoryview,
     *,
     limits: Limits | None = None,
     merge_keys: bool = False,
@@ -200,12 +231,12 @@ def _from_file(fp: Any, multi: bool, *args: Any) -> Any:
         # among several files.
         name = _name(fp)
         if name is not None:
-            exc.set_source(name)
+            exc._set_source(name)
         raise
 
 
 def load(
-    fp: IO[str] | IO[bytes],
+    fp: SupportsRead[str] | SupportsRead[bytes],
     *,
     limits: Limits | None = None,
     merge_keys: bool = False,
@@ -218,7 +249,7 @@ def load(
 
 
 def load_all(
-    fp: IO[str] | IO[bytes],
+    fp: SupportsRead[str] | SupportsRead[bytes],
     *,
     limits: Limits | None = None,
     merge_keys: bool = False,
@@ -234,11 +265,11 @@ _MAX_INDENT = 16
 
 
 def _options(indent: int, flow: bool, explicit_start: bool) -> tuple[int, bool, bool]:
-    if type(indent) is not int:
+    if type(indent) is not int and indent is not _INDENT:
         raise TypeError(f"indent must be an int, not {type(indent).__name__}")
     if not 1 <= indent <= _MAX_INDENT:
         raise ValueError(f"indent must be between 1 and {_MAX_INDENT}, not {indent}")
-    return indent, bool(flow), bool(explicit_start)
+    return int(indent), bool(flow), bool(explicit_start)
 
 
 def _documents(objs: Iterable[Any]) -> list[Any]:
@@ -300,10 +331,28 @@ def _needs_copy(message: str, node: type | None) -> bool:
     return node is not None and message.endswith(_VIEWS)
 
 
+def _no_layout(
+    indent: int, flow: bool, explicit_start: bool, default: Any, sort_keys: bool
+) -> None:
+    given = {
+        "indent": indent is not _INDENT,
+        "flow": flow,
+        "explicit_start": explicit_start,
+        "default": default is not None,
+        "sort_keys": sort_keys,
+    }
+    names = ", ".join(name for name, is_given in given.items() if is_given)
+    if names:
+        raise TypeError(
+            f"a Document is written as its own text, so {names} cannot apply; pass "
+            "doc.to_python() to write its data in a layout of your choice"
+        )
+
+
 def dumps(
     obj: Any,
     *,
-    indent: int = 2,
+    indent: int = _INDENT,
     flow: bool = False,
     explicit_start: bool = False,
     default: Callable[[Any], Any] | None = None,
@@ -321,9 +370,10 @@ def dumps(
     are written as the type they extend, from its own data and never through methods they
     override (a ``str`` subclass as its text, ``bytes``, ``bytearray`` and ``memoryview`` as
     their raw bytes, a mapping's ``items()`` entries unpacked as ``key, value = entry`` does).
-    A :class:`Document` or a view of one is written as its current value (comments and layout
-    are not kept; ``str(doc)`` is the text with them), on its own or inside another value.
-    Layout only changes with the options:
+    A :class:`Document` gives its text, as ``str(doc)`` does, comments and every document of
+    its stream included; a layout option with it is a ``TypeError`` (``doc.to_python()`` is its
+    data). A view of a document, or a document inside another value, is written as its current
+    value. Layout only changes with the options:
 
     Args:
         indent: spaces per nesting level in block style, 1 to 16.
@@ -346,6 +396,9 @@ def dumps(
     Exceptions raised by the value's own code (an ``items`` or ``__iter__`` of a subclass, or
     ``default``) reach the caller unchanged, as with ``json.dumps``.
     """
+    if isinstance(obj, _DOCUMENT):
+        _no_layout(indent, flow, explicit_start, default, sort_keys)
+        return str(obj)
     return _write_docs([obj], _options(indent, flow, explicit_start), False, default, sort_keys)
 
 
@@ -375,17 +428,25 @@ def _write(fp: Any, text: str) -> None:
 
 
 def dump(
-    obj: Any, fp: IO[str] | IO[bytes], *, indent: int = 2, flow: bool = False,
-    explicit_start: bool = False, default: Callable[[Any], Any] | None = None,
-    sort_keys: bool = False,
+    obj: Any, fp: SupportsWrite[str] | SupportsWrite[bytes], *, indent: int = _INDENT,
+    flow: bool = False, explicit_start: bool = False,
+    default: Callable[[Any], Any] | None = None, sort_keys: bool = False,
 ) -> None:  # fmt: skip
-    """Write ``obj`` as one YAML document to an open file (see :func:`dumps`)."""
+    """Write ``obj`` as one YAML document to an open file (see :func:`dumps`). A
+    :class:`Document` is written as ``doc.dump(fp)`` writes it."""
+    if isinstance(obj, _DOCUMENT):
+        _no_layout(indent, flow, explicit_start, default, sort_keys)
+        if not hasattr(fp, "write"):
+            raise TypeError(f"expected a file object, not {type(fp).__name__}")
+        obj.dump(fp)
+        return
     _write(fp, dumps(obj, indent=indent, flow=flow, explicit_start=explicit_start,
                      default=default, sort_keys=sort_keys))  # fmt: skip
 
 
 def dump_all(
-    objs: Iterable[Any], fp: IO[str] | IO[bytes], *, indent: int = 2, flow: bool = False,
+    objs: Iterable[Any], fp: SupportsWrite[str] | SupportsWrite[bytes], *,
+    indent: int = 2, flow: bool = False,
     explicit_start: bool = False, default: Callable[[Any], Any] | None = None,
     sort_keys: bool = False,
 ) -> None:  # fmt: skip

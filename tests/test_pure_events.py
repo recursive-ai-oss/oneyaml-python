@@ -263,7 +263,7 @@ def test_errors(ev, text, category, line, column):
         ev(text)
     err = info.value
     assert err.category == category
-    assert isinstance(err.events, list)
+    assert isinstance(err._events, list)
     assert isinstance(err.message, str)
     if line is not None:
         assert (err.line, err.column) == (line, column)
@@ -272,11 +272,19 @@ def test_errors(ev, text, category, line, column):
 def test_events_before_the_error(ev):
     with pytest.raises(YAMLError) as info:
         ev("a: [x, y\nz: 1\n")
-    assert info.value.events == ["+STR", "+DOC", "+MAP", "=VAL :a", "+SEQ []", "=VAL :x", "=VAL :y"]
+    assert info.value._events == [
+        "+STR",
+        "+DOC",
+        "+MAP",
+        "=VAL :a",
+        "+SEQ []",
+        "=VAL :x",
+        "=VAL :y",
+    ]
     # A document ends only at a marker or the end of the input, so no -DOC before an error.
     with pytest.raises(YAMLError) as info:
         ev("--- [a, b]]\n")
-    assert info.value.events == ["+STR", "+DOC ---", "+SEQ []", "=VAL :a", "=VAL :b", "-SEQ"]
+    assert info.value._events == ["+STR", "+DOC ---", "+SEQ []", "=VAL :a", "=VAL :b", "-SEQ"]
 
 
 # ---- the backends agree ------------------------------------------------------------------------
@@ -304,7 +312,7 @@ def _outcome(events_text, text):
     try:
         return events_text(text)
     except YAMLError as err:
-        return (err.category, err.line, err.column, err.events)
+        return (err.category, err.line, err.column, err._events)
 
 
 def test_backends_agree_on_hard_input():
@@ -537,7 +545,7 @@ def test_mutated_documents_end_in_events_or_yaml_error():
         except YAMLError as err:
             assert err.category in {"syntax", "limit"}
             assert err.line is not None and err.line >= 1 and err.column >= 1
-            assert err.events[:1] in ([], ["+STR"])
+            assert err._events[:1] in ([], ["+STR"])
             assert err.line <= len(re.split(r"\r\n|\r|\n", text))
         else:
             decoded = decode(text)

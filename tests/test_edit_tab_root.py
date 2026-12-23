@@ -33,9 +33,9 @@ EDITS = {
 def edit(doc, kind, value):
     last = len(doc.documents) - 1
     if kind == "merge":
-        doc.merge_patch(value, document=last)
+        doc.documents[last].merge_patch(value)
     else:
-        doc.patch([{"op": kind, "path": "", "value": value}], document=last)
+        doc.documents[last].patch([{"op": kind, "path": "", "value": value}])
 
 
 @pytest.mark.parametrize("change", EDITS)

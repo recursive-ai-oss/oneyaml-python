@@ -191,8 +191,8 @@ and RFC 7396 patches, and reads values as plain Python data:
 | `YAML(typ="safe").dump(data, fp)` | `oneyaml.dump(data, fp)` |
 | `yaml.max_depth = n` | `limits=oneyaml.Limits(depth=n)` |
 | `CommentedMap`, `CommentedSeq` | `oneyaml.MappingView`, `oneyaml.SequenceView` (live views of the document) |
-| `data.lc.line`, `data.lc.key(k)` (0-based) | `doc.locate(path)` → `Location(line, column, end_line, end_column, comment)` (1-based), scalars included |
-| `data.ca` (comment attributes) | `view.comment`, `doc.locate(path).comment` |
+| `data.lc.line`, `data.lc.key(k)` (0-based) | `doc.locate(path)` → `Location` with `line`, `column`, `end_line`, `end_column` (1-based), scalars included |
+| `data.ca` (comment attributes) | `view.above`, `view.eol`, `view.below`; the same on `doc.locate(path)` |
 | `data.insert(pos, k, v)` | `doc.insert(pos, k, v)` |
 | `LiteralScalarString`, `DoubleQuotedScalarString`, ... | `oneyaml.Literal`, `oneyaml.DoubleQuoted`, ... |
 | `yaml_add_eol_comment`, `yaml_set_comment_before_after_key` | `view.set_comment(k, eol=..., above=...)` |

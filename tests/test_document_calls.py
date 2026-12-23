@@ -71,7 +71,7 @@ def test_a_patch_that_changes_the_root_is_noticed(api):
 
 def test_a_stream_with_no_document_has_no_items(api):
     doc = oneyaml.parse("# nothing\n")
-    with pytest.raises(TypeError):
+    with pytest.raises(KeyError):
         doc["a"]
     with pytest.raises(TypeError):
         doc[0] = 1

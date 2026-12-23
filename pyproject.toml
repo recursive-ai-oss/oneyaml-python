@@ -74,6 +74,8 @@ files = [
     "src/oneyaml/_convert.py",
     "src/oneyaml/_document.py",
     "src/oneyaml/_errors.py",
+    "src/oneyaml/_json.py",
+    "src/oneyaml/_protocols.py",
     "src/oneyaml/_limits.py",
     "src/oneyaml/_types.py",
     "src/oneyaml/compat/__init__.py",

@@ -20,7 +20,7 @@ from time import sleep
 from typing import Any
 
 from .._errors import PatchError, YAMLError, make_error
-from .._limits import _NONE
+from .._limits import _NONE, Limits
 from .._styles import styled
 from .._types import FrozenMapping, Tagged, WideFloat
 from . import _bounds as B
@@ -262,7 +262,8 @@ class Handle:
 
     @_settled
     def info(self, d: int, path: Any) -> tuple:
-        """``(style, tag, anchor, comment, line, column)`` of the node itself."""
+        """``(style, tag, anchor, comments, line, column)`` of the node itself; ``comments``
+        is ``(above, eol, below)``."""
         self._free()
         doc, loc = self._find(d, path)
         r = loc.row
@@ -275,16 +276,17 @@ class Handle:
             style = "block" if doc.sty[r] == "b" else "flow"
         tag = doc.tag[r] if k != K_ALIAS else None
         anchor = doc.anc[r] if k != K_ALIAS else None
-        comment = _comment(doc, loc)
+        comment = _comments(doc, loc)
         pos = doc.ps[r] if k != K_ALIAS else doc.st[r]
         before = "".join([x.text for x in self._p.docs[:d]])
         line, col = T.linecol(before + doc.text, len(before) + pos)
         return style, tag, anchor, comment, line, col
 
     @_settled
-    def locate(self, d: int, path: Any) -> tuple[int, int, int, int, str | None]:
-        """``(line, column, end_line, end_column, comment)`` of the node: 1-based, the end just
-        after its last character. A negative integer counts a sequence from its end."""
+    def locate(self, d: int, path: Any) -> tuple[int, int, int, int, tuple]:
+        """``(line, column, end_line, end_column, (above, eol, below))`` of the node: 1-based,
+        the end just after its last character. A negative integer counts a sequence from its
+        end."""
         self._free()
         doc, loc = self._find(d, path, True, True)
         r = loc.row
@@ -297,7 +299,7 @@ class Handle:
         whole = before + doc.text
         line, col = T.linecol(whole, len(before) + start)
         end_line, end_col = T.linecol(whole, len(before) + end)
-        return line, col, end_line, end_col, _comment(doc, loc)
+        return line, col, end_line, end_col, _comments(doc, loc)
 
     # ---- edits --------------------------------------------------------------------------
 
@@ -527,6 +529,43 @@ class Handle:
 
         return None if self._write(doc, prepared, work, since, seen) is _MOVED else True
 
+    # ---- the first entry of an empty document --------------------------------------------
+
+    def fill(self, d: int, how: str, value: Any, since: int | None = None) -> bool | None:
+        """Give document ``d``, which holds nothing but comments and markers, ``value`` as its
+        content, after its comments: ``how`` is ``"set"`` or ``"merge_patch"``."""
+        self._free()
+        if self._moved(since):
+            return None
+        p = self._p
+        if p.docs:
+            head = "".join([x.text for x in p.docs[:d]])
+            text = self._doc(d).text
+            rest = "".join([x.text for x in p.docs[d + 1 :]])
+        else:
+            head, text, rest = "", p.tail, ""
+        end = _END_MARKER(text) if p.docs else None
+        at = len(text) if end is None else end.start()
+        newline = "\r\n" if "\r\n" in text else "\n"
+        lead = "" if not text[:at] or text[at - 1] in "\r\n" else newline
+        text = text[:at] + lead + "null" + newline + text[at:]
+        # Read and edited apart, so that nothing changes if the value is refused.
+        twin = parse(p.bom + (head + text + rest).encode(p.codec), Limits.none())
+        twin._p.limits = p.limits
+        if how == "set":
+            twin.set(d, [], value)
+        else:
+            twin.merge_patch(d, value)
+        self._begin()
+        try:
+            p.docs, p.tail = twin._p.docs, twin._p.tail
+            self._edits += 1
+            self._editor = get_ident()
+            self.stamp[0] += 1
+        finally:
+            self._busy = 0
+        return True
+
     # ---- comments -----------------------------------------------------------------------
 
     def set_comment(
@@ -583,6 +622,8 @@ class Handle:
         finally:
             self._busy = 0
             self._changed(doc, before)
+        if refusal.category == "other":  # no place for the comment
+            raise make_error(refusal.message, "refused-comment")
         raise _fail(refusal)
 
     def _recomment(self, d: int, toks: list, doc: Doc, text: str) -> E.Loc:
@@ -885,10 +926,10 @@ _MARKER_END = re.compile(r"\.\.\.(?:[ \t]|$)").match
 _DIRECTIVE_COMMENT = re.compile(r"(?:^|[ \t])(#.*)$")
 
 
-def _comment(doc: Doc, loc: E.Loc) -> str | None:
-    """The comment the node owns, as the parsing engine attaches it: comments that follow the
-    node on its line (and those between an entry's key, colon and value), else the comment
-    lines above it.
+def _comments(doc: Doc, loc: E.Loc) -> tuple[str | None, str | None, str | None]:
+    """``(above, eol, below)``, the comments the node owns as the parsing engine attaches them:
+    the comment lines above it, the comments that follow it on its line (and those between an
+    entry's key, colon and value), and the indented lines right after a block entry.
 
     A mapping entry's comments belong to the entry, so its value reads them, then the ones
     above its own value when that starts a line. A block collection at the root starts with its
@@ -899,34 +940,32 @@ def _comment(doc: Doc, loc: E.Loc) -> str | None:
     k = doc.kind[r]
     root = loc.parent < 0 and loc.key < 0
     block = k in (K_MAP, K_SEQ) and doc.sty[r] == "b"
-    found: str | None = None
     if loc.key >= 0 and loc.parent == 0 and _headed_key(doc):
-        return _trailing(doc, loc)  # what is above the empty key is the document's header
+        return None, _trailing(doc, loc), None  # above the empty key is the document's header
+    above = eol = below = None
     if not (block and root):
-        found = _trailing(doc, loc)
-        if found is None:
-            start = (
-                E.entry_start(doc, loc.key)
-                if loc.key >= 0
-                else doc.ps[r]
-                if k != K_ALIAS
-                else doc.st[r]
-            )
-            if (
-                loc.parent >= 0
-                and loc.key < 0
-                and doc.kind[loc.parent] == K_SEQ
-                and (doc.sty[loc.parent] == "b" or loc.index > 0)
-            ):
-                start = E.dash_of(doc, loc.parent, loc.index, loc.prev_end)
-            found = _leading(doc, start)
-        if found is None and loc.key >= 0:
-            found = _value_leading(doc, loc, block)
-        if found is None:
-            found = _indented_after(doc, loc)
-    if found is None and root:
-        found = _header(doc, r)
-    return found
+        eol = _trailing(doc, loc)
+        start = (
+            E.entry_start(doc, loc.key)
+            if loc.key >= 0
+            else doc.ps[r]
+            if k != K_ALIAS
+            else doc.st[r]
+        )
+        if (
+            loc.parent >= 0
+            and loc.key < 0
+            and doc.kind[loc.parent] == K_SEQ
+            and (doc.sty[loc.parent] == "b" or loc.index > 0)
+        ):
+            start = E.dash_of(doc, loc.parent, loc.index, loc.prev_end)
+        above = _leading(doc, start)
+        if above is None and loc.key >= 0:
+            above = _value_leading(doc, loc, block)
+        below = _indented_after(doc, loc)
+    if above is None and root:
+        above = _header(doc, r)
+    return above, eol, below
 
 
 def _headed_key(doc: Doc) -> bool:
@@ -1287,6 +1326,10 @@ def _reread(text: str, following: str = "") -> Doc | None:
     except YAMLError:
         return None
     return docs[0] if docs and docs[0].text == text else None
+
+
+# The marker that ends a document, on its own line.
+_END_MARKER = re.compile(r"(?m)^\.\.\.(?=[ \t\r\n]|\Z)").search
 
 
 def parse(data: Any, limits: Any) -> Handle:
