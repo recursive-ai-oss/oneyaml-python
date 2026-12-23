@@ -97,7 +97,8 @@ _ESCAPES = {
 }  # fmt: skip
 _HEX_LEN = {"x": 2, "u": 4, "U": 8}
 _DQ_TOKEN = re.compile(
-    r"\\(?:(?P<brk>\r\n|\r|\n)[ \t]*"
+    # An escaped break takes the empty lines after it along: each of them is a line feed.
+    r"\\(?:(?P<brk>(?:\r\n|\r|\n)[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)*)"
     r"|u(?P<hi>[Dd][89ABab][0-9A-Fa-f]{2})\\u(?P<lo>[Dd][C-Fc-f][0-9A-Fa-f]{2})"
     r"|(?P<c>.))"
     # A run of blanks is taken whole, so a long run is scanned once.
@@ -141,8 +142,10 @@ def _prefix_marks(s: str, ls: int, off: int) -> int:
     return min(end, off) - ls
 
 
-def _fail(s: str, off: int, message: str, category: str = "syntax") -> YAMLError:
+def _fail(s: str, off: int, message: str, category: str = "syntax", marks: int = 0) -> YAMLError:
+    """``marks`` byte order marks before ``off`` on its line take no column."""
     line, col = linecol(s, off)
+    col -= marks
     err = make_error(message, category, line, col, off)
     err.offset = off  # type: ignore[attr-defined]
     return err
@@ -178,7 +181,8 @@ def _unescape(s: str, raw: str, base: int) -> str:
             k = f.count("\n") + f.count("\r") - f.count("\r\n")
             out.append(" " if k == 1 else "\n" * (k - 1))
         elif g == "brk":
-            pass
+            f = m.group("brk")
+            out.append("\n" * (f.count("\n") + f.count("\r") - f.count("\r\n") - 1))
         elif g == "blank":
             out.append(m.group())
         elif g == "lo":
@@ -296,15 +300,15 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
     longest = max((len(x) for x in re.split(r"\r\n|\r|\n", seg)), default=0) if seg else 0
     if indent:
         ci = pi + indent
-    elif lead.end() >= n or s[lead.end()] == "\ufeff":
-        # No content line: the text ends, or a mark starts a line of the stream.
+    elif lead.end() >= n or s[lead.end()] == "\ufeff" or (not first and _marker_at(s, lead.end())):
+        # No content line: the text ends, or a mark or a document marker starts a line.
         ci = max(pi + 1, longest + 1)
     elif first <= pi:
         if s[lead_end + first] == "\t":
             # A comment may follow a tab, so what is wrong is the first character after it.
             # A line with nothing else is judged by what follows the scalar.
             at = _INLINE(s, lead_end + first).end()
-            if at < n and s[at] not in "\r\n":
+            if at < n and s[at] not in "#\r\n":
                 raise _fail(s, at, "a tab cannot indent a block scalar")
         # No content line: blank lines of any width are empty lines, not content.
         ci = max(pi + 1, longest + 1)
@@ -325,6 +329,15 @@ def _block_scalar(s: str, j: int, n: int, pi: int) -> tuple[int, str]:
     value = _block_value(region, ci, style, chomp, True)
     e -= 2 if s.startswith("\r\n", e - 2) else 1
     return min(e, n0), value
+
+
+def _tab_gap(s: str, a: int, b: int, fmin: int) -> bool:
+    """Whether a blank line of ``s[a:b]`` has a tab before ``fmin`` spaces. It is then no empty
+    line of a scalar (productions 70 and 64), so a plain scalar cannot continue past it."""
+    return (
+        s.find("\t", a, b) >= 0
+        and re.search(rf"[\r\n](?! {{{fmin}}}) *\t[ \t]*[\r\n]", s[a:b]) is not None
+    )
 
 
 def _check_tab_line(s: str, p: int) -> None:
@@ -442,13 +455,20 @@ def _line_fault(s: str, j: int, end: int, fmin: int) -> tuple[int, str] | None:
     fault = None
     marker = re.search(r"(?:\r\n|\r|\n)(---|\.\.\.)(?=[ \t\r\n]|\Z)", body)
     if marker:
-        fault = j + 1 + marker.start(1), "document marker inside a quoted scalar"
+        # `...x` would be text, so what follows the marker is what cannot belong.
+        fault = j + 1 + marker.end(1), "document marker inside a quoted scalar"
     if fmin > 0:
-        bad = re.search(rf"(?:\r\n|\r|\n)(?! {{{fmin}}})(?=[ \t]*[^ \t\r\n])", body)
+        # A line of blanks is an empty line only if no tab comes before the indentation.
+        bad = re.search(rf"(?:\r\n|\r|\n)(?! {{{fmin}}})(?= *\t|[ \t]*[^ \t\r\n])", body)
         if bad:
             p = bad.end()
-            while body[p] in " \t":
+            while body[p] == " ":
                 p += 1
+            q = p
+            while body[q] in " \t":
+                q += 1
+            if body[q] not in "\r\n":
+                p = q  # a line with content is reported at its content
             if fault is None or j + 1 + p < fault[0]:
                 fault = j + 1 + p, "a continuation line is not indented enough"
     return fault
@@ -528,6 +548,7 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
     stop = bad.start() if bad else -1
     at = stop
     message = "character not allowed in a YAML stream"
+    marks = 0  # marks that start the line of a fault reported after them
     if "\ufeff" in s:
         strays = _stray_boms(s, stop)
         first = next(strays, None)
@@ -541,6 +562,7 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
             if content:
                 # The mark may stand on its own here; what follows it is what does not belong.
                 at = content.end()
+                marks = len(content.group()) - len(content.group().lstrip("\ufeff"))
                 message = "only a document marker may follow this line"
     text = s
     if stop >= 0:
@@ -551,8 +573,8 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
     except YAMLError as exc:
         if stop >= 0 and getattr(exc, "offset", 0) >= stop:
             if at != stop and not _is_complete(s, max_depth):
-                at, message = stop, "character not allowed in a YAML stream"
-            exc = _fail(text, at, message)
+                at, message, marks = stop, "character not allowed in a YAML stream", 0
+            exc = _fail(text, at, message, marks=marks)
         if ev[-1][0] == DOC_START and not ev[-1][3] and not getattr(exc, "keep_doc", False):
             # A document that has not started with a marker has no start before its first node.
             ev.pop()
@@ -805,9 +827,10 @@ def _parse(  # noqa: C901
             c3 = s[k]
             if (
                 len(m2.group(1)) < fmin
-                or c3 in "#,[]{}"
+                or c3 in "#,[]{}\ufeff"
                 or (c3 == ":" and (k + 1 >= n or s[k + 1] in " \t\r\n,[]{}"))
                 or (k == m2.start(1) and _marker_at(s, k))
+                or (fmin and _tab_gap(s, e, k, fmin))
             ):
                 break
             e = plain_line(k)
@@ -1401,8 +1424,6 @@ def _parse(  # noqa: C901
                             raise fail(k, "a block mapping cannot start here")
                         if ctab or sep_tab:
                             raise fail(k, "a tab cannot indent a block collection")
-                        if k - j > 1024:
-                            raise fail(k + 1, "an implicit key is longer than 1024 characters")
                         if two:
                             ma, mt, ka, kt, kps, kcol = oa, ot, anchor, tag, gstart, gcol
                         elif props_nl:
@@ -1410,6 +1431,8 @@ def _parse(  # noqa: C901
                         else:
                             ma, mt, ka, kt, kps, kcol = None, None, anchor, tag, pstart, gcol
                         ev[ev_idx] = (ev[ev_idx][0], kps, j, ka, kt, True)
+                        if k - kps > 1024:  # the key's tag and anchor are part of it
+                            raise fail(k + 1, "an implicit key is longer than 1024 characters")
                         if mk:
                             # The next entry of the open mapping, as for a scalar key.
                             if props_nl or not (kinds and kinds[-1] == 1 and inds[-1] == kcol):
@@ -1519,9 +1542,9 @@ def _parse(  # noqa: C901
                     if not cnl and not inline_ok:
                         if style == "'" or style == '"':
                             app(kev)
-                        # A plain scalar after ": " fails past the colon; a quoted one at it; an
-                        # alias, or a key on the line of "---", where the mapping would begin.
-                        at = k + 1 if kinds else kps
+                        # A plain scalar, after ": " or "---", may go on up to its colon, so the
+                        # fault is past it; a quoted one faults at the colon, an alias at itself.
+                        at = k + 1
                         if style == "'" or style == '"':
                             at = k
                         elif not style:
@@ -1529,10 +1552,11 @@ def _parse(  # noqa: C901
                         raise fail(at, "a block mapping cannot start here")
                     if multi:
                         raise fail(k, "an implicit key must be on one line")
-                    if k - a > 1024:
+                    if k - kps > 1024:  # the key's tag and anchor are part of it
                         raise fail(k + 1, "an implicit key is longer than 1024 characters")
                     if ctab or sep_tab:
-                        at = k if style == "'" or style == '"' else kps
+                        # The same: a tab may lead a scalar, but it indents no mapping.
+                        at = k if style == "'" or style == '"' else k + 1 if style == ":" else kps
                         raise fail(at, "a tab cannot indent a block collection")
                     if mk:
                         if two:
@@ -1596,6 +1620,7 @@ def _parse(  # noqa: C901
                                 # A tab keeps "---" off the margin: it is text there.
                                 or (ind == 0 and nk == m2.start(1) and _marker_at(s, nk))
                                 or c3 == "\ufeff"
+                                or (cmin and _tab_gap(s, e, nk, cmin))
                                 or (c3 == ":" and (nk + 1 >= n or s[nk + 1] in _WS))
                             ):
                                 break
@@ -1650,9 +1675,19 @@ def _parse(  # noqa: C901
                 if sts.pop() == 1 and kk == 1:
                     app((SCALAR, last_end, last_end, last_end, None, None, ":", ""))
                 app((MAP_END if kk else SEQ_END, last_end))
-            if not kinds or inds[-1] != col:
-                raise fail(j, "unexpected indentation")
             ws_next = j + 1 >= n or s[j + 1] in _WS
+            if not kinds or inds[-1] != col:
+                # A `:` that could still be plain text of the scalar above: what follows it
+                # is what cannot belong.
+                in_scalar = (
+                    c == ":"
+                    and plain_open
+                    and ws_next
+                    and col >= cmin
+                    and s.find("#", last_end, j) < 0
+                    and not (cmin and _tab_gap(s, last_end, j, cmin))
+                )
+                raise fail(j + 1 if in_scalar else j, "unexpected indentation")
             if kinds[-1] == 0:
                 if c == "-" and ws_next:
                     if tab:

@@ -119,8 +119,9 @@ def refused(src, edit):
 
 # (source, index to remove, on the pure backend the exact output)
 REMOVALS = [
-    ("- |-\n  a\n- b\n   \n- c\n", 1, "- |-\n  a\n\n- c\n"),
-    ("- |2-\n   a\n- b\n\n   \n- c\n", 1, "- |2-\n   a\n\n\n- c\n"),
+    ("- |-\n  a\n- b\n   \n- c\n", 1, "- |-\n  a\n- c\n"),
+    ("- |\n  a\n- b\n   \n- c\n", 1, "- |\n  a\n- c\n"),
+    ("- |2-\n   a\n- b\n\n   \n- c\n", 1, "- |2-\n   a\n\n- c\n"),
     ("- |+\n  a\n- b\n\n- c\n", 1, "- |+\n  a\n- c\n"),
     ("- x\n- |2-\n   a\n   \n- c\n", 1, "- x\n- c\n"),
 ]
@@ -128,7 +129,7 @@ REMOVALS = [
 
 @pytest.mark.parametrize(("src", "index", "text"), REMOVALS)
 def test_a_removal_leaves_the_block_scalar_before_it_alone(api, src, index, text):
-    if api.name == "native" and src in (REMOVALS[0][0], REMOVALS[1][0]):
+    if api.name == "native" and src in [row[0] for row in REMOVALS[:3]]:
         refused(src, lambda d: d.__delitem__(index))
         return
     check(

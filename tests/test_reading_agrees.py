@@ -47,11 +47,11 @@ def test_a_mark_may_start_a_continuation_line_of_a_quoted_scalar(api, text, valu
     ("text", "line", "column"),
     [
         (f"|\na\n{B}\nb\n", 4, 1),
-        (f"a: 1\n{B} b\n", 2, 3),
-        (f"a: 1\n{B}  b: 2\n", 2, 4),
-        (f"|\n a\n{B} b\n", 3, 3),
+        (f"a: 1\n{B} b\n", 2, 2),
+        (f"a: 1\n{B}  b: 2\n", 2, 3),
+        (f"|\n a\n{B} b\n", 3, 2),
         (f"[a,\n{B} b]\n", 2, 1),
-        (f'"{B}"\n{B} b\n', 2, 3),
+        (f'"{B}"\n{B} b\n', 2, 2),
         (f'"a\n{B}b', 2, 3),
         (f'k: "a\n {B}b\nc"\n', 3, 1),
         (f"-{B} a\n", 1, 2),
@@ -71,11 +71,11 @@ def test_an_alias_without_a_name(api, text, column):
 @pytest.mark.parametrize(
     ("text", "column"),
     [
-        ("\ta: 1\n", 2),
-        ("- \ta: 1\n", 4),
+        ("\ta: 1\n", 4),
+        ("- \ta: 1\n", 6),
         ('-\t"a": 1\n', 6),
-        ("--- a: 1\n", 5),
-        ("--- &x a: 1\n", 5),
+        ("--- a: 1\n", 7),
+        ("--- &x a: 1\n", 10),
         ('a: "b": c\n', 7),
         ("a: [b]: c\n", 7),
     ],
@@ -189,10 +189,10 @@ def test_the_message_is_the_same(api, text, depth, message):
     [
         ('"\\:', 1, 3),
         (': "\\x\n"', 1, 6),
-        ('"\n...', 2, 1),
+        ('"\n...', 2, 4),
         (': "\n~', 2, 1),
-        ("a\n:", 2, 1),
-        ("k: a\n :", 2, 2),
+        ("a\n:", 2, 2),
+        ("k: a\n :", 2, 3),
         ("a: |\n\t\nb: 1", 2, 1),
         ("a: &a 1\nb: [!t *a]", 2, 8),
         (f"[\n{B}\n]", 2, 1),
@@ -278,3 +278,62 @@ def test_a_tab_line_may_follow_the_last_block_scalar(api, text):
 )
 def test_no_mark_between_a_directive_and_its_document(api, text, line):
     refused(api, text, "syntax", line, 1)
+
+
+# The position is that of the first character that no continuation could make right: a `:`
+# may be text of a plain scalar, and `...` may be text of a quoted one.
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        ("a\n:\n", 2, 2),
+        ("- a\n :\n", 2, 3),
+        ("a\n# c\n:\n", 3, 1),
+        ('"\n...\n', 2, 4),
+        ("'\n--- \n", 2, 4),
+    ],
+)
+def test_where_a_scalar_could_still_have_gone_on(api, text, line, column):
+    refused(api, text, "syntax", line, column)
+
+
+# A blank line with a tab before the indentation is no empty line of a scalar (productions 64
+# and 70), so a flow scalar cannot go on past it.
+@pytest.mark.parametrize(
+    ("text", "line", "column"),
+    [
+        (': "\r\t\n "', 2, 1),
+        (": 1\n\t\n c", 3, 2),
+        ("k: [a\n\t\n b]", 3, 2),
+        (f"[1\n{B}#]", 2, 1),
+    ],
+)
+def test_where_a_flow_scalar_cannot_go_on(api, text, line, column):
+    refused(api, text, "syntax", line, column)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('"\\\n\n"', "\n"),
+        ('"a\\\n \n\n b"', "a\n\nb"),
+        ('"a\\\r\n\r\nb"', "a\nb"),
+        ("|\n \n...", ""),
+        ("|+\n \n---\n", None),
+        ("- >\n\t#", [""]),
+        ("a: >\n\t#\n", {"a": ""}),
+        ("[a\n\t\nb]", ["a\nb"]),
+        ("k: [a\n\t\n ]", {"k": ["a"]}),
+        ("k: a\n \t\n b", {"k": "a\nb"}),
+    ],
+)
+def test_blank_lines_and_empty_block_scalars(api, text, value):
+    documents = api.loads_all(text)
+    assert list(documents) == (["\n", None] if value is None else [value])
+
+
+# The limit of 1024 characters on an implicit key counts its tag and anchor (production 154).
+@pytest.mark.parametrize("node", ["{}", "[{}]"])
+@pytest.mark.parametrize("properties", ["!t ", "&a "])
+def test_the_properties_of_a_key_count_toward_its_length(api, node, properties):
+    key = properties + node.format("a" * (1022 - len(node.format(""))))
+    refused(api, f"{key}: v\n", "syntax", 1, len(key) + 2)

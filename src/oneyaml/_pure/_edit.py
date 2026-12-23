@@ -1673,10 +1673,10 @@ def _keep_blanks_out(doc: Doc, lo: int, pos: int, anc: list[int]) -> None:
         k = line_end(text, j)
         if text[j:k].strip(" \t") != "":
             break
-        if keep:  # every blank line counts
+        # A keep scalar counts every blank line. Under the others a line wider than the
+        # indent is content if it stays, so the whole line goes.
+        if keep or (ci is not None and k - j > ci):
             cuts.append((j, next_line(text, k)))
-        elif ci is not None and k - j > ci:
-            cuts.append((j, k))
         j = next_line(text, k)
     for a, b in reversed(cuts):
         splice(doc, a, b, "", lo, lo, None, anc)

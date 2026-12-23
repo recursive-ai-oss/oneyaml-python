@@ -65,6 +65,40 @@ NATIVE_ENGINE_DEVIATIONS = {
     # A mark right after "-" keeps the engine from seeing the sequence entry.
     ("test_where_a_stray_mark_is_refused", "-\ufeff a\n"): "the native engine points at the dash",
     ("test_where_a_stray_mark_is_refused", "-\ufeff\n"): "the native engine points at the dash",
+    # The engine counts a mark before content that may not follow a finished document.
+    **{
+        (
+            "test_where_a_stray_mark_is_refused",
+            text,
+        ): "the native engine counts the mark as a column"
+        for text in (
+            "a: 1\n\ufeff b\n",
+            "a: 1\n\ufeff  b: 2\n",
+            "|\n a\n\ufeff b\n",
+            '"\ufeff"\n\ufeff b\n',
+        )
+    },
+    # A plain scalar may go on up to its ":", so the fault is past it; the engine points where
+    # the mapping would begin.
+    **{
+        ("test_where_a_block_mapping_cannot_start", text): "the native engine points at the key"
+        for text in ("\ta: 1\n", "- \ta: 1\n", "--- a: 1\n", "--- &x a: 1\n")
+    },
+    # The same for a ":" or a document marker that could still be text: the engine points at it.
+    **{
+        (test, text): "the native engine points at what could still be text"
+        for test, texts in (
+            ("test_where_malformed_text_is_refused", ('"\n...', "a\n:", "k: a\n :")),
+            (
+                "test_where_a_scalar_could_still_have_gone_on",
+                ("a\n:\n", "- a\n :\n", '"\n...\n', "'\n--- \n"),
+            ),
+        )
+        for text in texts
+    },
+    ("test_where_a_flow_scalar_cannot_go_on", ': "\r\t\n "'): (
+        "the native engine points past the tab"
+    ),
     # The engine points at the "*" of an alias with no name, though at the missing name for "&".
     ("test_an_alias_without_a_name", "*"): "the native engine points at the star",
     ("test_an_alias_without_a_name", "a: *\n"): "the native engine points at the star",
