@@ -76,7 +76,14 @@ def convert(obj: Any, default: Any, sort_keys: bool, node_type: Any = None) -> A
             holder[slot] = value
             continue
         if node_type is not None and isinstance(value, node_type):
-            stack.append((value.to_python(), holder, slot, depth))
+            shown = value.to_python()
+            # An overridden to_python() may answer with a view again, bare or in a style
+            # wrapper. Neither goes a level deeper, so no depth limit would end that.
+            if isinstance(
+                getattr(shown, "value", shown) if isinstance(shown, Wrapper) else shown, node_type
+            ):
+                raise TypeError(f"{t.__name__}.to_python() returned a view, not plain data")
+            stack.append((shown, holder, slot, depth))
             continue
         if isinstance(value, _SCALARS):
             holder[slot] = value  # a subclass is written as the type it extends

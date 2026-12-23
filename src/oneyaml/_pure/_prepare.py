@@ -23,6 +23,9 @@ from .._types import FrozenMapping, Tagged, WideFloat, frozen_entries, tagged_pa
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 _LEAVES = (str, int, float, bool, type(None))
+# A key is hashed, which recurses in C without a check, so it is no deeper than a writer takes,
+# whatever the limits allow.
+_KEY_DEPTH = 10_000
 
 
 class Prepared:
@@ -66,10 +69,13 @@ def prepare(value: Any, limits: Any) -> Prepared:
     digit_cap = None if digits >= _NONE else digits
     on_path: set[int] = set()
     seen: dict[int, tuple[Any, int, int]] = {}  # id -> (converted, nodes, bytes)
+    # The same for what was converted as a key or inside one, which takes another, hashable shape.
+    seen_in_keys: dict[int, tuple[Any, int, int]] = {}
     keep: list[Any] = []  # holds the containers, so no id is reused while we run
     own_nodes = own_bytes = 0
     ch_nodes = ch_bytes = 0
-    # An open container: [kind, source, children iterator, converted children, nodes, bytes]
+    # An open container: [kind, source, children iterator, converted children, nodes, bytes,
+    # whether it is a key or inside one]
     stack: list[list] = []
     x: Any = value
     have_x = True
@@ -104,7 +110,8 @@ def prepare(value: Any, limits: Any) -> Prepared:
                     oid = id(x)
                     if oid in on_path:
                         raise make_error("circular reference", "other")
-                    again = seen.get(oid) if kind != "map" or not _key_position(stack) else None
+                    in_key = _in_key(stack)
+                    again = (seen_in_keys if in_key else seen).get(oid)
                     if kind == "hint":
                         if _key_position(stack):
                             raise TypeError("a style wrapper cannot be a mapping key")
@@ -112,7 +119,7 @@ def prepare(value: Any, limits: Any) -> Prepared:
                         wrappers += 1
                         on_path.add(oid)
                         keep.append(x)
-                        stack.append([kind, x, iter([x.value]), [], 0, 0])
+                        stack.append([kind, x, iter([x.value]), [], 0, 0, in_key])
                         continue
                     if again is not None:
                         done, done_n, done_b = again
@@ -131,7 +138,9 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 "limit",
                             )
                     else:
-                        if len(stack) - wrappers >= max_depth:
+                        if len(stack) - wrappers >= (
+                            min(max_depth, _KEY_DEPTH) if in_key else max_depth
+                        ):
                             raise make_error(
                                 f"the value nests deeper than the limit of {max_depth} levels",
                                 "limit",
@@ -152,21 +161,20 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 done = dict(zip(items[0::2], items[1::2], strict=True))
                                 if len(done) * 2 != len(items):
                                     raise make_error("the mapping has a key twice", "other")
-                                if _key_position(stack):
+                                if in_key:
                                     done = FrozenMapping(done)
-                            elif type(x) is tuple and _key_position(stack):
+                            elif in_key:
                                 done = tuple(items)
                             else:
                                 done = items
                             own_nodes += done_n
                             own_bytes += done_b
-                            if not (kind == "map" and _key_position(stack)):
-                                seen[oid] = (done, done_n, done_b)
+                            (seen_in_keys if in_key else seen)[oid] = (done, done_n, done_b)
                             keep.append(x)
                         else:
                             on_path.add(oid)
                             keep.append(x)
-                            stack.append([kind, x, iter(items), [], 1, 0])
+                            stack.append([kind, x, iter(items), [], 1, 0, in_key])
                             continue
             if type(done) not in _CONTAINERS:
                 own_nodes += done_n
@@ -183,24 +191,24 @@ def prepare(value: Any, limits: Any) -> Prepared:
             on_path.discard(id(src))
             kind = frame[0]
             out = frame[3]
+            in_key = frame[6]
             if kind == "map":
                 if len(out) % 2:
                     raise TypeError("a mapping key has no value")
                 pairs = dict(zip(out[0::2], out[1::2], strict=True))
                 if len(pairs) * 2 != len(out):
                     raise make_error("the mapping has a key twice", "other")
-                done = FrozenMapping(pairs) if _key_position(stack) else pairs
+                done = FrozenMapping(pairs) if in_key else pairs
             elif kind == "tag":
                 done = Tagged(_tag_and_value(src)[0], out[0])
             elif kind == "hint":
                 wrappers -= 1
                 done = styled(out[0], src.hint)
             else:
-                done = tuple(out) if _key_position(stack) else out
+                done = tuple(out) if in_key else out
             done_n, done_b = frame[4], frame[5]
             if kind != "hint":
-                if not (kind == "map" and _key_position(stack)):
-                    seen[id(src)] = (done, done_n, done_b)
+                (seen_in_keys if in_key else seen)[id(src)] = (done, done_n, done_b)
                 own_nodes += 1
         if not stack:
             return Prepared(done, hinted)
@@ -265,6 +273,11 @@ _MISSING = object()
 def _key_position(stack: list[list]) -> bool:
     """Whether the value being converted is a key of the mapping on top of the stack."""
     return bool(stack) and stack[-1][0] == "map" and len(stack[-1][3]) % 2 == 0
+
+
+def _in_key(stack: list[list]) -> bool:
+    """Whether the value being converted is a key, or inside one: it must then be hashable."""
+    return bool(stack) and (stack[-1][6] or _key_position(stack))
 
 
 _PLAIN = frozenset({str, int, float, bool, type(None)})

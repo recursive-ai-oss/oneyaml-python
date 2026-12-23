@@ -721,7 +721,7 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
             j = v + sz[v]
             known[0] = j
         return (-1, -1) if found is None else (found + sz[found], found)
-    if type(tok) in _SIMPLE:
+    if _is_simple(tok):
         hit = _forms(doc, row).get(_form(tok), (-1, -1))
         return hit
     hits = []
@@ -756,12 +756,20 @@ def find_entry(doc: Doc, row: int, tok: Any) -> tuple[int, int]:
 
 
 _NOPE = object()
-_SIMPLE = frozenset({int, float, bool, type(None)})
+# WideFloat compares and hashes by its exact number, so it can be looked up like the others.
+_SIMPLE = frozenset({int, float, bool, type(None), WideFloat})
 _FORMS = "forms"
 
 
+def _is_simple(v: Any) -> bool:
+    """Whether ``v`` is a key that ``_forms`` holds. Collection keys are not: telling them apart
+    as strictly takes more than their equality."""
+    t = type(v)
+    return t in _SIMPLE or (t is Tagged and type(v.value) is str)
+
+
 def _form(v: Any) -> tuple[type, Any]:
-    """A scalar that is no string as a dict key: equal as ``strict_eq`` has it. Numbers go by
+    """A scalar that is no plain string as a dict key: equal as ``strict_eq`` has it. Numbers go by
     their digits, because a text could choose integers whose hashes all collide."""
     t = type(v)
     if t is int:
@@ -772,8 +780,8 @@ def _form(v: Any) -> tuple[type, Any]:
 
 
 def _forms(doc: Doc, row: int) -> dict:
-    """The entries of the mapping ``row`` whose keys are such scalars: form -> ``(value row,
-    key row)``, or ``(-2, -2)`` where two keys read alike."""
+    """The entries of the mapping ``row`` whose keys are those ``_is_simple`` takes: form ->
+    ``(value row, key row)``, or ``(-2, -2)`` where two keys read alike."""
     memo = _memo(doc)
     forms = memo.get((_FORMS, row))
     if forms is None:
@@ -789,7 +797,7 @@ def _forms(doc: Doc, row: int) -> dict:
                     kv = exact_scalar(doc, t, None, {})
                 except (Fail, _Fail, ValueError):
                     kv = _NOPE
-                if type(kv) in _SIMPLE:
+                if _is_simple(kv):
                     form = _form(kv)
                     forms[form] = (-2, -2) if form in forms else (v, j)
             j = v + sz[v]

@@ -297,9 +297,9 @@ def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
         return tag_text(k.tag) + " " + text, len(k.value) > 1024
     if isinstance(k, str) and len(k) > 1024:
         return scalar_inline(k, lay.key_hint, False, False)[0], True
-    if isinstance(k, (str, int, float, bool)) or k is None:
+    if isinstance(k, (str, int, float, bool, bytes)) or k is None:
         return scalar_inline(k, lay.key_hint, False, True)[0], False
-    if _is_map(k) or isinstance(k, (list, tuple)):
+    if isinstance(k, Tagged) or _is_map(k) or isinstance(k, (list, tuple)):
         # A collection used as a key: the explicit form, the key itself in flow style.
         return flow_text(k, None), True
     raise TypeError(f"cannot write a {type(k).__name__} as a mapping key")

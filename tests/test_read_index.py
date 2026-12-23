@@ -8,7 +8,8 @@ import importlib
 import pytest
 
 import oneyaml
-from oneyaml import Limits, PatchError, YAMLError, _api
+from oneyaml import Limits, PatchError, Tagged, YAMLError, _api
+from oneyaml._types import WideFloat
 
 N = 600
 
@@ -40,6 +41,9 @@ SEQ = "".join(f"- [{i}]\n" for i in range(N))
 STR_KEYS = "".join(f"k{i}: [{i}]\n" for i in range(N))
 INT_KEYS = "".join(f"{i}: [{i}]\n" for i in range(N))
 
+TAGGED_KEYS = "".join(f"!t k{i}: [{i}]\n" for i in range(N))
+WIDE_KEYS = "".join(f"{i + 1}e400: [{i}]\n" for i in range(N))
+
 READS = {
     "by index": (SEQ, lambda d: [d[i].to_python() for i in range(N)]),
     "from the end": (SEQ, lambda d: [d[i].to_python() for i in range(-N, 0)]),
@@ -48,6 +52,11 @@ READS = {
     "views as a new value": (SEQ, lambda d: oneyaml.parse("q: 0\n").__setitem__("q", list(d))),
     "by text key": (STR_KEYS, lambda d: [d[f"k{i}"].to_python() for i in range(N)]),
     "by number key": (INT_KEYS, lambda d: [d[i].to_python() for i in range(N)]),
+    "by tagged key": (TAGGED_KEYS, lambda d: [d[Tagged("!t", f"k{i}")] for i in range(N)]),
+    "by a float past a double": (
+        WIDE_KEYS,
+        lambda d: [d[WideFloat(float("inf"), f"{i + 1}e400")] for i in range(N)],
+    ),
     "absent keys": (STR_KEYS, lambda d: [f"no{i}" in d for i in range(N)]),
 }
 
