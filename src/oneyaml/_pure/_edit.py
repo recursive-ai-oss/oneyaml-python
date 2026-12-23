@@ -931,6 +931,15 @@ def _line_comment(text: str, pos: int) -> str:
     return (m.group(1) + m.group(2)) if m else ""
 
 
+def _header_comment(doc: Doc, r: int) -> str:
+    """The comment on the header line of the block scalar at row ``r``, with the white space
+    before it; "" for any other node. It is not part of the value, so it outlives it."""
+    if doc.kind[r] != K_SCALAR or doc.sty[r] not in "|>":
+        return ""
+    m = _HEADER(doc.text, doc.st[r])
+    return _line_comment(doc.text, m.end() if m else doc.st[r] + 1)
+
+
 def replace_value(doc: Doc, loc: Loc, value: Any, keep_tag: bool = False) -> None:
     """Make the node at ``loc`` hold ``value``, changing only that node's text. ``keep_tag``:
     the node is the same collection, emptied, and stays tagged as it was."""
@@ -1076,12 +1085,19 @@ def _put_inline(
         _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext, row_kind)
         return
     a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end, is_empty_coll)
-    full = prefix + pr + content + suffix
+    comment = _header_comment(doc, r)
+    if blk is not None and comment:
+        header, brk, rest = content.partition(nl)
+        full = prefix + pr + header + comment + brk + rest + suffix
+    else:
+        full = prefix + pr + content + comment + suffix
     if b > a and text[b - 1] in "\r\n" and not full.endswith(("\r", "\n")):
         full += nl  # the old text ended with its line break (a keep scalar): give it back
     ps_new = a + len(prefix)
     st_new = ps_new + len(pr)
     en_new = st_new + len(content.rstrip("\r\n"))
+    if blk is not None:
+        en_new += len(comment)  # it is inside the block scalar's text
     if row_kind == K_SCALAR:
         rows = scalar_rows(ps_new, st_new, en_new, style, anchor, row_tag, valtext)
     else:
@@ -1118,8 +1134,7 @@ def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
     a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
     # A comment on the line goes behind the header: after the content it would be part of it.
     if old_block:
-        m = _HEADER(text, doc.st[r])
-        tail = _line_comment(text, m.end() if m else doc.st[r] + 1)
+        tail = _header_comment(doc, r)
     elif suffix.strip():
         tail = suffix
     else:
@@ -1266,7 +1281,7 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
     if pflow or (hinted == "f" if hinted else old_flow):
         flow = W.flow_text(tv, None)
         a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
-        full = prefix + pr + flow + suffix
+        full = prefix + pr + flow + _header_comment(doc, r) + suffix
         base = a + len(prefix) + len(pr)
         if doc.bounds is not None:
             doc.bounds.fits(flow, text[a:b])
@@ -1296,6 +1311,7 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
         else:
             indent = col(text, ind_end - 1) + 2
     nl = lay.nl
+    comment = _header_comment(doc, r)
     # what the key's line keeps: the comment that is on it
     later_line = ind_end >= 0 and ps0 > ind_end and bool(_BRK.search(text, ind_end, ps0))
     if slot_kind == "root":
@@ -1311,6 +1327,7 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
                 b = scalar_extent(doc, r) if k == K_SCALAR else doc.en[r]
                 tail = _line_comment(text, b)
                 b += len(tail)
+                tail = comment or tail
             head = (" " + pr.rstrip() if pr else "") + tail
             consumed = b > a and text[b - 1] in "\r\n"
             block, fol = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0, a)
@@ -1330,12 +1347,10 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
                 b += len(_line_comment(text, b))
             consumed = b > a and text[b - 1] in "\r\n"
             block, fol = new_block(doc, tv, indent, lay, False, b, 1 if consumed else 0, a)
-            if pr:
-                full = pr.rstrip() + nl + block
-                base = a + len(pr.rstrip()) + len(nl)
-            else:
-                full = block
-                base = a
+            above = comment.lstrip() + nl if comment else ""
+            full = above + pr.rstrip() + nl + block if pr else above + block
+            base = a + len(full) - len(block)
+            props_at += len(above)
             if consumed:
                 full += nl
             rows = snippet_rows(block, 0, base, fol, nl)
@@ -1353,6 +1368,8 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
         b = node_extent(doc, r, _slot_col(doc, loc, slot_kind, ind_end), True)
         if b == doc.en[r]:
             b += len(_line_comment(text, b))
+        if comment:  # the key's line is taken: the header's comment goes on the next
+            tail += nl + " " * indent + comment.lstrip()
     else:
         if k in (K_MAP, K_SEQ) and doc.sty[r] == "b":
             # A block collection that starts on the key's line takes its comments along.
@@ -1362,6 +1379,7 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
             b0 = scalar_extent(doc, r) if k == K_SCALAR else doc.en[r]
             tail = _line_comment(text, b0)
         b = b0 + len(tail)
+        tail = comment or tail
     compact = slot_kind == "seq" and not pr and not tail.strip()
     consumed = b > a and text[b - 1] in "\r\n"
     if compact:
