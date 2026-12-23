@@ -71,6 +71,17 @@ def test_a_loaded_collection_key_can_be_written_back(api, key):
     assert oneyaml.loads(str(added)) == [0, value]
 
 
+@pytest.mark.parametrize(
+    "key",
+    [b"x" * 2000, 10**1100, "\n" * 1020, Tagged("!" + "t" * 2000, "v")],
+    ids=["bytes", "int", "escaped str", "long tag"],
+)
+def test_a_key_written_longer_than_an_implicit_key_may_be_reads_back(api, key):
+    doc = oneyaml.parse("a: 0\n")
+    doc["a"] = {key: 1}
+    assert oneyaml.loads(str(doc)) == {"a": {key: 1}}
+
+
 def test_a_part_shared_by_a_value_and_a_key_takes_the_shape_of_each(api):
     part = (("a",),)
     tagged = Tagged("!t", part)

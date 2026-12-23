@@ -294,11 +294,14 @@ def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
     be an implicit key)."""
     if isinstance(k, Tagged) and isinstance(k.value, str):
         text = scalar_inline(k.value, lay.key_hint, False, True, True)[0]
-        return tag_text(k.tag) + " " + text, len(k.value) > 1024
+        text = tag_text(k.tag) + " " + text  # the tag counts towards the length of the key
+        return text, len(text) > 1024
     if isinstance(k, str) and len(k) > 1024:
         return scalar_inline(k, lay.key_hint, False, False)[0], True
     if isinstance(k, (str, int, float, bool, bytes)) or k is None:
-        return scalar_inline(k, lay.key_hint, False, True)[0], False
+        # An integer or binary data can be written longer than an implicit key may be.
+        text = scalar_inline(k, lay.key_hint, False, True)[0]
+        return text, len(text) > 1024
     if isinstance(k, Tagged) or _is_map(k) or isinstance(k, (list, tuple)):
         # A collection used as a key: the explicit form, the key itself in flow style.
         return flow_text(k, None), True
