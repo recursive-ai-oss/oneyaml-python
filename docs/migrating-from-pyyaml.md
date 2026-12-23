@@ -42,7 +42,7 @@ prod:
   verbose: false
 ```
 
-The module follows PyYAML 6.0.3, and its differential tests compare it with that release.
+The module follows PyYAML 6.0.5, and its differential tests compare it with that release.
 
 ## What the module covers
 
@@ -116,6 +116,11 @@ ConstructorError
 - `scan`, `parse`, `emit` and `serialize`, PyYAML's token and event functions, are not
   provided.
 - `safe_load_all` and `load_all` read the whole stream before they yield the first document.
+- With two `<<` keys in one mapping, both are merged; PyYAML keeps only the last one.
+- A `<<` with a value that cannot be merged is an error even when a later `<<` follows; PyYAML
+  ignores it.
+- In a list of merged mappings an earlier one wins, also for a key that it merged in itself;
+  PyYAML can give such a key the value of a later one.
 - A mapping key that is a list or a mapping becomes a `tuple` or a `oneyaml.FrozenMapping`; PyYAML
   refuses it as unhashable.
 - A merge key `<<` or a `=` that is not in a key position stays the text it spells; PyYAML fails

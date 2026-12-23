@@ -350,6 +350,64 @@ def test_repeated_key_keeps_the_last(api):
 
 # ---- merge keys --------------------------------------------------------------------------------
 
+_CHAIN = "a0: &a0 {k0: 1}\n" + "".join(
+    f"a{i}: &a{i}\n  <<: [*a{i - 1}, *a{i - 1}]\n  x{i}: 1\n" for i in range(1, 26)
+)
+
+# Where the answer here is deliberately not PyYAML's, on input the conformance cases do not hold.
+# name: (text, what of the result to compare, PyYAML's answer, ours, why ours differs)
+KNOWN_DIFFERENCES = {
+    "two merge keys": (
+        "<<: {a: 1}\n<<: {b: 2}\n",
+        lambda d: d,
+        {"b": 2},
+        {"a": 1, "b": 2},
+        "PyYAML drops the data of the first",
+    ),
+    "a bad merge key before a good one": (
+        "a: &a {k: 1}\nm:\n  <<: 3\n  <<: *a\n",
+        lambda d: d["m"],
+        {"k": 1},
+        "ConstructorError",
+        "PyYAML ignores a value without a word",
+    ),
+    "an earlier mapping of a merge list wins": (
+        "b: &b {k: 1}\nm: &m {<<: *b}\nn: &n {<<: *b, k: 2}\nx: {<<: [*m, *n]}\n",
+        lambda d: d["x"],
+        {"k": 2},
+        {"k": 1},
+        "the merge key type gives precedence to the earlier mapping",
+    ),
+    "a base-60 integer of over 1000 places": (
+        "k: 1" + ":00" * 1000 + "\n",
+        lambda d: d["k"] == 60**1000,
+        "ConstructorError",
+        True,
+        "`Limits.int_digits` bounds integers here, by their size",
+    ),
+    "a long chain of doubled merges": (
+        _CHAIN,
+        lambda d: len(d["a25"]),
+        26,
+        "ConstructorError",
+        "written out it doubles at every level, so it meets the alias limit",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", KNOWN_DIFFERENCES)
+def test_a_known_difference_from_pyyaml_is_still_one(api, name):
+    text, pick, theirs, ours, _why = KNOWN_DIFFERENCES[name]
+
+    def answer(module):
+        try:
+            return pick(module.safe_load(text))
+        except module.YAMLError as exc:
+            return type(exc).__name__
+
+    assert answer(yaml) == theirs
+    assert answer(cy) == ours
+
 
 def test_merge_keys(api):
     doc = (

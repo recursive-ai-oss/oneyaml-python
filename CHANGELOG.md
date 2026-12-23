@@ -38,7 +38,7 @@ The first release.
 - A native backend built on oneyaml for Rust and a pure-Python backend, chosen at import or with
   `ONEYAML_BACKEND`; `oneyaml.backend` names the active one
   ([backends](docs/guide.md#install-and-backends)).
-- `oneyaml.compat.pyyaml`, a drop-in for PyYAML 6.0.3, loading and dumping
+- `oneyaml.compat.pyyaml`, a drop-in for PyYAML 6.0.5, loading and dumping
   ([migration guide](docs/migrating-from-pyyaml.md)).
 - `oneyaml.compat.ruamel`, a drop-in for the `YAML` class of ruamel.yaml 0.19 on lossless
   documents ([migration guide](docs/migrating-from-ruamel.md)).
