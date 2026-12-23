@@ -16,16 +16,21 @@ from collections.abc import Mapping, Sequence
 from itertools import islice
 from typing import Any
 
+from .._convert import plain_of
 from .._errors import make_error
 from .._limits import _NONE
 from .._styles import StyledDict, StyledList, StyledStr, Wrapper, styled
-from .._types import FrozenMapping, Tagged, WideFloat, frozen_entries, tagged_parts
+from .._types import FrozenMapping, Tagged, WideFloat, freeze, frozen_entries, tagged_parts
+from ._construct import _measure
+from ._cost import node_cost, value_bytes
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 _LEAVES = (str, int, float, bool, type(None))
+_WORD = 1 << 63  # integers inside a machine word cost no bytes
 # A key is hashed, which recurses in C without a check, so it is no deeper than a writer takes,
 # whatever the limits allow.
 _KEY_DEPTH = 10_000
+_BINARY_TAG = "tag:yaml.org,2002:binary"
 
 
 class Prepared:
@@ -43,10 +48,6 @@ def _tag_and_value(node: Tagged) -> tuple[str, Any]:
     if not isinstance(tag, str):
         raise TypeError(f"a tag must be a str, not {type(tag).__name__}")
     return str.__add__(tag, ""), value
-
-
-def _utf8_len(s: str) -> int:
-    return len(s) if s.isascii() else len(s.encode("utf-8", "surrogatepass"))
 
 
 def _base_leaf(x: Any) -> Any:
@@ -69,17 +70,18 @@ def prepare(value: Any, limits: Any) -> Prepared:
     digit_cap = None if digits >= _NONE else digits
     on_path: set[int] = set()
     seen: dict[int, tuple[Any, int, int]] = {}  # id -> (converted, nodes, bytes)
-    # The same for what was converted as a key or inside one, which takes another, hashable shape.
-    seen_in_keys: dict[int, tuple[Any, int, int]] = {}
     keep: list[Any] = []  # holds the containers, so no id is reused while we run
+    read: dict[int, Any] = {}  # id of a view -> what it holds
     own_nodes = own_bytes = 0
     ch_nodes = ch_bytes = 0
     # An open container: [kind, source, children iterator, converted children, nodes, bytes,
-    # whether it is a key or inside one]
+    # whether it is a key or inside one, and for a tagged value its tag]
     stack: list[list] = []
     x: Any = value
     have_x = True
     hinted = False
+    from .._document import _Node  # imports this module
+
     wrappers = 0  # open style wrappers: not levels of the value
     done: Any = None
     done_n = done_b = 0
@@ -90,29 +92,45 @@ def prepare(value: Any, limits: Any) -> Prepared:
             # A str that says how it is written (a merge key kept plain) stays what it is.
             if t is str or t is StyledStr:
                 _check_text(x)
-                done, done_n, done_b = x, 1, _utf8_len(x)
+                done, done_n, done_b = x, 1, value_bytes(x)
             elif t is int or t is float or t is bool or x is None:
                 done, done_n, done_b = x, 1, 0
-                if t is int and digit_cap is not None:
-                    _check_digits(x, digit_cap)
+                if t is int:
+                    if digit_cap is not None:
+                        _check_digits(x, digit_cap)
+                    if not -_WORD <= x < _WORD:
+                        done_b = value_bytes(x)
             else:
-                kind = _classify(x)
+                source = x
+                if isinstance(x, _Node):
+                    # A view of a document is read as a whole, so that what its aliases
+                    # bring in is counted together, not item by item. It is read once, and
+                    # keeps its own identity, by which a view met again is known.
+                    source = read.get(id(x), _MISSING)
+                    if source is _MISSING:
+                        source = read[id(x)] = plain_of(x, _Node)
+                        keep.append(x)
+                    if not isinstance(source, (dict, list, Tagged)):
+                        x, have_x = source, True  # a document that holds a scalar
+                        continue
+                kind = _classify(source)
                 if kind == "leaf":
                     done = _base_leaf(x)
                     if type(done) is str:
                         _check_text(done)
-                    done_n, done_b = 1, _utf8_len(done) if type(done) is str else 0
+                    done_n, done_b = 1, value_bytes(done)
                     if type(done) is int and digit_cap is not None:
                         _check_digits(done, digit_cap)
                 elif kind == "bytes":
                     done = x if t is bytes else bytes(memoryview(x))
-                    done_n, done_b = 1, (len(done) * 4 + 2) // 3
+                    # What is written: the base64 text, padded, under the !!binary tag.
+                    done_n, done_b = 1, (len(done) + 2) // 3 * 4 + len(_BINARY_TAG)
                 else:
                     oid = id(x)
                     if oid in on_path:
                         raise make_error("circular reference", "other")
                     in_key = _in_key(stack)
-                    again = (seen_in_keys if in_key else seen).get(oid)
+                    again = seen.get(oid)
                     if kind == "hint":
                         if _key_position(stack):
                             raise TypeError("a style wrapper cannot be a mapping key")
@@ -138,6 +156,11 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 "the byte limit",
                                 "limit",
                             )
+                        if in_key:
+                            # It may have been met as a value first: keys are hashed.
+                            done = freeze(done, 1 << 62, 1 << 62)[0]
+                            if max_depth > _KEY_DEPTH and _measure(done, {})[2] > _KEY_DEPTH:
+                                raise make_error("a mapping key nests too deeply", "limit")
                     else:
                         if len(stack) - wrappers >= (
                             min(max_depth, _KEY_DEPTH) if in_key else max_depth
@@ -146,14 +169,18 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 f"the value nests deeper than the limit of {max_depth} levels",
                                 "limit",
                             )
+                        tag = None
                         if kind == "map":
-                            if isinstance(x, FrozenMapping):
-                                frozen_entries(x)  # refuse a broken one before reading it
-                            items = list(_flatten(x.items()))
+                            if isinstance(source, FrozenMapping):
+                                frozen_entries(source)  # refuse a broken one before reading it
+                            items = list(_flatten(source.items()))
                         elif kind == "tag":
-                            items = [_tag_and_value(x)[1]]
+                            tag, content = _tag_and_value(source)
+                            items = [content]
                         else:
-                            items = list(x) if type(x) in (list, tuple) else _drain(x)
+                            items = (
+                                list(source) if type(source) in (list, tuple) else _drain(source)
+                            )
                         runs = _leaf_run(items, digit_cap) if kind != "tag" else None
                         if runs is not None:
                             # Only plain scalars inside: no frame needed.
@@ -170,12 +197,12 @@ def prepare(value: Any, limits: Any) -> Prepared:
                                 done = items
                             own_nodes += done_n
                             own_bytes += done_b
-                            (seen_in_keys if in_key else seen)[oid] = (done, done_n, done_b)
+                            seen[oid] = (done, done_n, done_b)
                             keep.append(x)
                         else:
                             on_path.add(oid)
                             keep.append(x)
-                            stack.append([kind, x, iter(items), [], 1, 0, in_key])
+                            stack.append([kind, x, iter(items), [], 1, 0, in_key, tag])
                             continue
             if type(done) not in _CONTAINERS:
                 own_nodes += done_n
@@ -201,7 +228,10 @@ def prepare(value: Any, limits: Any) -> Prepared:
                     raise make_error("the mapping has a key twice", "other")
                 done = FrozenMapping(pairs) if in_key else pairs
             elif kind == "tag":
-                done = Tagged(_tag_and_value(src)[0], out[0])
+                done = Tagged(frame[7], out[0])
+                extra = node_cost(None, done.tag)
+                frame[5] += extra
+                own_bytes += extra
             elif kind == "hint":
                 wrappers -= 1
                 done = styled(out[0], src.hint)
@@ -209,7 +239,7 @@ def prepare(value: Any, limits: Any) -> Prepared:
                 done = tuple(out) if in_key else out
             done_n, done_b = frame[4], frame[5]
             if kind != "hint":
-                (seen_in_keys if in_key else seen)[id(src)] = (done, done_n, done_b)
+                seen[id(src)] = (done, done_n, done_b)
                 own_nodes += 1
         if not stack:
             return Prepared(done, hinted)
@@ -287,7 +317,8 @@ _PLAIN = frozenset({str, int, float, bool, type(None)})
 def _leaf_run(items: list, digit_cap: int | None) -> tuple[int, int] | None:
     """``(nodes, bytes)`` of ``items`` when every one is a plain scalar of an exact type, else
     None. One pass in C for the common case of a long flat list."""
-    if not set(map(type, items)) <= _PLAIN:
+    types = set(map(type, items))
+    if not types <= _PLAIN:
         return None
     strs = [s for s in items if type(s) is str]
     size = 0
@@ -299,10 +330,12 @@ def _leaf_run(items: list, digit_cap: int | None) -> tuple[int, int] | None:
             size = len(joined.encode("utf-8"))
         else:
             size = len(joined)
-    if digit_cap is not None:
-        for n in items:
-            if type(n) is int:
+    for n in items if int in types else ():
+        if type(n) is int:
+            if digit_cap is not None:
                 _check_digits(n, digit_cap)
+            if not -_WORD <= n < _WORD:
+                size += value_bytes(n)
     return len(items), size
 
 

@@ -37,7 +37,7 @@ def view_answering(base, wrap, path, text):
 @pytest.mark.parametrize("hold", [lambda v: v, lambda v: {"k": [v]}], ids=["alone", "inside"])
 def test_dumping_a_view_that_answers_with_a_view_is_refused(api, wrap, base, text, options, hold):
     view = view_answering(base, wrap, "a", text)
-    with pytest.raises(TypeError, match="returned a view"):
+    with pytest.raises(TypeError, match="gave a view"):
         oneyaml.dumps(hold(view), **options)
 
 
@@ -69,6 +69,36 @@ def test_a_loaded_collection_key_can_be_written_back(api, key):
     added = oneyaml.parse("- 0\n")
     added.append(value)
     assert oneyaml.loads(str(added)) == [0, value]
+
+
+@pytest.mark.parametrize("wrap", [Flow, Block, lambda v: v], ids=["flow", "block", "itself"])
+@pytest.mark.parametrize("fresh", [False, True], ids=["same", "fresh"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d, v: d.__setitem__("s", v),
+        lambda d, v: d.__setitem__("s", {"k": [v]}),
+        lambda d, v: d["s"].append(v),
+        lambda d, v: d.insert(0, "n", v),
+        lambda d, v: d.patch([{"op": "add", "path": "/s", "value": v}]),
+        lambda d, v: d.merge_patch({"s": v}),
+        lambda d, v: oneyaml.dumps([v]),
+        lambda d, v: oneyaml.dumps(v),
+    ],
+    ids=["set", "inside", "append", "insert", "patch", "merge", "dumps inside", "dumps"],
+)
+def test_a_view_that_answers_with_a_view_is_refused_by_edits(api, wrap, fresh, edit):
+    if fresh:
+        view = view_answering(
+            MappingView, lambda v: wrap(view_answering(*again)), "a", "a: {b: 1}\n"
+        )
+        again = (MappingView, wrap, "a", "a: {b: 1}\n")
+    else:
+        view = view_answering(MappingView, wrap, "a", "a: {b: 1}\n")
+    doc = oneyaml.parse("s: []\n")
+    with pytest.raises(TypeError):
+        edit(doc, view)
+    assert str(doc) == "s: []\n"
 
 
 @pytest.mark.parametrize(

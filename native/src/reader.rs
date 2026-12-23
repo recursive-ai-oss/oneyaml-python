@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::sync_channel;
 
 use oneyaml::Settings;
+use oneyaml_syntax::event::{Event, EventKind, Sourced};
 use pyo3::exceptions::{PyRecursionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -21,8 +22,9 @@ use crate::hook;
 use crate::input::with_text;
 use crate::keyhash::SeededState;
 use crate::keylimit::{self, Keys};
-use crate::limits::Lim;
+use crate::limits::{Lim, StreamSpent, shared_budget_message};
 use crate::ops::{self, Conv, Mode, Op, Prop};
+use crate::tagcost::{self, Charge, TagMeter};
 
 /// Mapping keys longer than this are not cached: the cache is for the short, repeated names of
 /// a config file, and must not grow with hostile input.
@@ -158,6 +160,9 @@ pub struct Builder<'py, 's> {
     /// reads part of a document, but its aliases are judged as the whole read would judge them.
     min_nodes: usize,
     min_read: usize,
+    stream: StreamSpent,
+    /// A floor for the bytes of the stream read so far (a walk reads a document at its end).
+    stream_read: usize,
     /// Builds set aside while an outside anchor is built where it is first needed.
     detached: Vec<(Vec<Frame<'py, 's>>, Option<Bound<'py, PyAny>>, usize)>,
     keys: HashMap<&'s str, Bound<'py, PyString>, SeededState>,
@@ -180,6 +185,8 @@ pub struct Builder<'py, 's> {
     nodes: usize,
     charged_nodes: usize,
     charged_bytes: usize,
+    /// What the tag of the node about to be read was charged: a copy of it holds that too.
+    tag_bytes: usize,
     doc_start: usize,
     documents: usize,
     /// Collections open inside the mapping key being read (0 outside a key), and where that key
@@ -208,7 +215,18 @@ impl<'py, 's> Builder<'py, 's> {
         b.doc_start = doc_start;
         b.min_nodes = doc_nodes;
         b.min_read = doc_bytes;
+        b.stream_read = doc_start.saturating_add(doc_bytes);
         b
+    }
+
+    /// Go on from what earlier documents of the stream were charged.
+    pub fn carry(&mut self, spent: StreamSpent) {
+        self.stream = spent;
+    }
+
+    /// What the stream has been charged, this document included.
+    pub fn spent(&self) -> StreamSpent {
+        self.stream
     }
 
     /// The node count the alias budgets are sized from, when it was only worked out late.
@@ -294,6 +312,8 @@ impl<'py, 's> Builder<'py, 's> {
             free_alias: false,
             min_nodes: 0,
             min_read: 0,
+            stream: StreamSpent::default(),
+            stream_read: 0,
             detached: Vec::new(),
             keys: HashMap::with_hasher(SeededState::new()),
             key_calls: 0,
@@ -306,6 +326,7 @@ impl<'py, 's> Builder<'py, 's> {
             nodes: 0,
             charged_nodes: 0,
             charged_bytes: 0,
+            tag_bytes: 0,
             doc_start: 0,
             documents: 0,
             key_depth: 0,
@@ -333,6 +354,10 @@ impl<'py, 's> Builder<'py, 's> {
         b.merge_keys = merge_keys;
         b.hooks = hooks.map(Box::new);
         b
+    }
+
+    pub fn lim(&self) -> Lim {
+        self.lim
     }
 
     /// How the events of this load are to be translated.
@@ -387,6 +412,8 @@ impl<'py, 's> Builder<'py, 's> {
             }
         };
         self.holes.push(hole);
+        // The constructor builds the node, its tag included.
+        self.tag_bytes = 0;
         self.nodes += 1;
         self.place(events.into_any(), 1, at, nodes, 0)?;
         Ok(true)
@@ -455,6 +482,12 @@ impl<'py, 's> Builder<'py, 's> {
                 reset!(self.scoped);
                 self.slots.clear();
                 reset!(self.wide);
+                if self.lim.alias_per_stream {
+                    self.stream.past_nodes = self.stream.past_nodes.saturating_add(self.nodes);
+                } else {
+                    // The count starts over, so it never says more than the document's own.
+                    self.stream = StreamSpent::default();
+                }
                 self.nodes = 0;
                 self.charged_nodes = 0;
                 self.charged_bytes = 0;
@@ -470,6 +503,7 @@ impl<'py, 's> Builder<'py, 's> {
                 Ok(())
             }
             Op::Fail(f) => Err(Fail::new(f.category, f.message, f.at)),
+            Op::Charge(c) => self.charge_tag(c),
             Op::Prop(p, at) => {
                 let Prop {
                     inner,
@@ -478,6 +512,7 @@ impl<'py, 's> Builder<'py, 's> {
                 } = *p;
                 self.nodes += 1;
                 let (mut obj, bytes) = self.scalar(inner)?;
+                let bytes = tagcost::node_cost(bytes, std::mem::take(&mut self.tag_bytes), anchor);
                 if let Some(tag) = custom {
                     obj = self.tagged(&tag, obj, at)?;
                 }
@@ -503,10 +538,12 @@ impl<'py, 's> Builder<'py, 's> {
                     | Op::Str(_, at)
                     | Op::Num(_, _, at)
                     | Op::Merge(at, _)
+                    | Op::Wide(_, _, at)
                     | Op::Bytes(_, at) => *at,
                     _ => 0,
                 };
                 let (obj, bytes) = self.scalar(scalar)?;
+                let bytes = bytes.saturating_add(std::mem::take(&mut self.tag_bytes));
                 self.place(obj, 0, at, 1, bytes)
             }
         }
@@ -537,12 +574,13 @@ impl<'py, 's> Builder<'py, 's> {
                 (nan.clone(), 0)
             }
             Op::Float(f, _) => (PyFloat::new(py, f).into_any(), 0),
+            Op::Wide(f, len, _) => (PyFloat::new(py, f).into_any(), len),
             // Base 0: the text of a float for `parse_float`.
             Op::Num(text, 0, _) => {
                 let Some(make) = self.hooks.as_ref().and_then(|h| h.parse_float.as_ref()) else {
                     return Err(Fail::new("other", "unexpected node", self.doc_start));
                 };
-                (make.call1((&*text,))?, 0)
+                (make.call1((&*text,))?, text.len())
             }
             // Base 1: a float a double cannot hold (see `ops`). It stays infinity or zero,
             // and is remembered: it cannot be told apart from its neighbours as a key.
@@ -551,11 +589,12 @@ impl<'py, 's> Builder<'py, 's> {
                     return Err(Fail::new("other", "unexpected node", self.doc_start));
                 };
                 if self.keep_wide {
-                    (classes::wide_float(py)?.call1((f, &*text))?, 0)
+                    (classes::wide_float(py)?.call1((f, &*text))?, text.len())
                 } else {
                     let value = PyFloat::new(py, f).into_any();
                     self.wide.insert(value.as_ptr() as usize, value.clone());
-                    (value, 0)
+                    // No float says what it was: it is charged by its text.
+                    (value, text.len())
                 }
             }
             Op::Num(text, base, _) => {
@@ -743,7 +782,7 @@ impl<'py, 's> Builder<'py, 's> {
             start: at,
             slot,
             nodes: 0,
-            bytes: 0,
+            bytes: tagcost::node_cost(0, std::mem::take(&mut self.tag_bytes), anchor),
             holes_at: self.holes.len(),
             keys: Keys::default(),
         });
@@ -841,6 +880,30 @@ impl<'py, 's> Builder<'py, 's> {
         self.place(obj, height, f.start, nodes, f.bytes)
     }
 
+    /// Keep what the next node's tag costs, and charge a tag under a `%TAG` handle to the byte
+    /// budget, beside what aliases cost.
+    pub fn charge_tag(&mut self, c: Charge) -> R<()> {
+        self.tag_bytes = c.cost;
+        if c.len == 0 {
+            return Ok(());
+        }
+        self.charged_bytes = self.charged_bytes.saturating_add(c.len);
+        let read = c.end.saturating_sub(self.doc_start).max(self.min_read);
+        self.stream.bytes = self.stream.bytes.saturating_add(c.len);
+        if self.charged_bytes > self.lim.byte_budget(read) {
+            let f = tagcost::refusal(c.at);
+            return Err(Fail::new(f.category, f.message, f.at));
+        }
+        // The document has room: what is left is what aliases and tags took of the stream.
+        if self
+            .stream
+            .too_many_bytes(&self.lim, c.end.max(self.stream_read))
+        {
+            return Err(shared_budget("alias_bytes", c.at));
+        }
+        Ok(())
+    }
+
     fn alias(&mut self, name: &'s str, at: usize) -> R<()> {
         self.nodes += 1;
         let found = if self.scope == 0 {
@@ -888,9 +951,12 @@ impl<'py, 's> Builder<'py, 's> {
         if !self.free_alias {
             self.charged_nodes = self.charged_nodes.saturating_add(nodes);
             self.charged_bytes = self.charged_bytes.saturating_add(bytes);
+            self.stream.nodes = self.stream.nodes.saturating_add(nodes);
+            self.stream.bytes = self.stream.bytes.saturating_add(bytes);
         }
         let read = at.saturating_sub(self.doc_start).max(self.min_read);
-        if self.charged_nodes > self.lim.node_budget(self.nodes.max(self.min_nodes)) {
+        let own = self.nodes.max(self.min_nodes);
+        if self.charged_nodes > self.lim.node_budget(own) {
             return Err(Fail::new(
                 "limit",
                 "alias expansion exceeds the node limit",
@@ -903,6 +969,15 @@ impl<'py, 's> Builder<'py, 's> {
                 "alias expansion exceeds the byte limit",
                 at,
             ));
+        }
+        if self.stream.too_many_nodes(&self.lim, own) {
+            return Err(shared_budget("alias_nodes", at));
+        }
+        if self
+            .stream
+            .too_many_bytes(&self.lim, at.max(self.stream_read))
+        {
+            return Err(shared_budget("alias_bytes", at));
         }
         if self.at_key() {
             // The shared object counts as nested here too.
@@ -1081,6 +1156,10 @@ fn merge_sources<'py>(values: &[(Bound<'py, PyAny>, usize)]) -> R<Vec<Bound<'py,
     Ok(out)
 }
 
+fn shared_budget(field: &str, at: usize) -> Fail {
+    Fail::new("limit", shared_budget_message(field), at)
+}
+
 fn key_too_deep(at: usize) -> Fail {
     Fail::new(
         "limit",
@@ -1156,15 +1235,57 @@ fn run_single<'py, 's>(
     settings: &Settings,
     builder: &mut Builder<'py, 's>,
 ) -> R<()> {
+    // Every tag is written with a `!`. A text without one has none to count, and is read by a
+    // loop that does not look.
+    if tagcost::find_byte(text.as_bytes(), b'!').is_some() {
+        read_events::<true>(py, text, settings, cap, builder)
+    } else {
+        read_events::<false>(py, text, settings, cap, builder)
+    }
+}
+
+fn read_events<'py, 's, const TAGS: bool>(
+    py: Python<'py>,
+    text: &'s str,
+    settings: &Settings,
+    cap: Conv,
+    builder: &mut Builder<'py, 's>,
+) -> R<()> {
+    let lim = builder.lim();
+    let mut meter = TagMeter::default();
+    // Set by a directive: from there on every event has to be counted. Without one only a tagged
+    // node has anything to count.
+    let mut declared = false;
     for (n, ev) in oneyaml_syntax::events_with(text, settings).enumerate() {
         if n % SIGNAL_EVERY == SIGNAL_EVERY - 1 {
             poll_signals(py)?;
         }
+        if TAGS && (declared || ev.properties().is_some_and(|p| p.tag.is_some())) {
+            count_tag(&mut meter, &ev, &lim, builder)?;
+        }
         if let Some(op) = ops::translate(&ev, cap) {
             builder.op(op)?;
+        } else if TAGS && matches!(ev.kind(), EventKind::Directive(_)) {
+            declared = true;
+            meter.declare();
         }
     }
     Ok(())
+}
+
+/// Hand what the tag of `ev`, if it has one, costs to `builder`.
+#[inline(never)]
+fn count_tag<'s>(
+    meter: &mut TagMeter<'s>,
+    ev: &Sourced<'s, Event<'s>>,
+    lim: &Lim,
+    builder: &mut Builder<'_, 's>,
+) -> R<()> {
+    match meter.event(ev, lim) {
+        Ok(None) => Ok(()),
+        Ok(Some(c)) => builder.charge_tag(c),
+        Err(f) => Err(Fail::new(f.category, f.message, f.at)),
+    }
 }
 
 /// Build the objects from `text`. Small input is read on this thread. For big input the engine
@@ -1195,12 +1316,17 @@ pub(crate) fn run<'py, 's>(
             ops::pull(text, settings, |events| events_tx.send(events).is_ok());
         })
         .ok()?;
+        let lim = builder.lim();
         let translator = spawn(scope, "oneyaml-translate", move || {
+            let mut meter = TagMeter::default();
             for events in events_rx {
                 if hook::is(hook::PANIC_IN_TRANSLATOR) {
                     panic!("deliberate panic in the translator stage");
                 }
-                if ops_tx.send(ops::translate_batch(events, cap)).is_err() {
+                if ops_tx
+                    .send(ops::translate_batch(events, cap, &mut meter, &lim))
+                    .is_err()
+                {
                     break;
                 }
             }

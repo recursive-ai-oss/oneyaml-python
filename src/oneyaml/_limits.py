@@ -18,6 +18,14 @@ Budget: TypeAlias = "int | tuple[int, int] | None"
 _KEEP: Any = object()
 
 
+def shared_budget_message(field: str) -> str:
+    """The refusal when the documents of a stream run out of their common alias budget."""
+    return (
+        "the documents of the stream share one alias budget and together go past it: raise "
+        f"{field} with Limits.replace(...), or set alias_per_stream=False for a budget per document"
+    )
+
+
 def _pair(value: Budget) -> tuple[int, int]:
     """Alias budgets as (factor, floor); a disabled budget is (0, no limit)."""
     if value is None:
@@ -39,8 +47,12 @@ class Limits:
             object it names, but is charged what a copy would hold, so what a small input
             can expand to is bounded. An int, or ``(factor, floor)`` for
             ``max(factor x nodes of the document, floor)``.
-        alias_bytes: the same for bytes of scalar text; an int, or ``(factor, floor)`` of the
-            bytes of the document read so far.
+        alias_bytes: the same for bytes of text: scalar values, tags and anchor names; an int, or
+            ``(factor, floor)`` of the bytes of the document read so far. A tag written with a
+            ``%TAG`` handle is also charged here, written out, each time it is read.
+            Each document has this budget, and a call that
+            returns a whole stream also holds the tags of all its documents to one budget of
+            the same size over the bytes of the stream read so far.
         input_size: bytes of input (after decoding to UTF-8).
         scalar_size: bytes in one scalar value.
         documents: documents in a stream.
@@ -51,6 +63,10 @@ class Limits:
             hash the same in every process, so keys chosen to collide can make a load take
             hours; ordinary keys pass a handful of slots, and the worst regular patterns (ids in
             high bits) under 100. Off by default; :meth:`untrusted` sets 128.
+        alias_per_stream: what ``alias_nodes`` and ``alias_bytes`` count over. False: each
+            document on its own. True: a call that returns a whole stream also holds all its
+            documents together to one such budget, over what has been read of the stream. Off by
+            default; :meth:`untrusted` turns it on.
 
     Use :meth:`untrusted` for input you do not control and :meth:`none` to turn everything off.
     Compat modules never loosen these.
@@ -60,6 +76,7 @@ class Limits:
         "_native",
         "alias_bytes",
         "alias_nodes",
+        "alias_per_stream",
         "depth",
         "documents",
         "input_size",
@@ -77,6 +94,7 @@ class Limits:
     int_digits: int | None
     key_collisions: int | None
     _native: tuple[int, ...]
+    alias_per_stream: bool
 
     def __init__(
         self,
@@ -89,7 +107,10 @@ class Limits:
         documents: int | None = None,
         int_digits: int | None = 4300,
         key_collisions: int | None = None,
+        alias_per_stream: bool = False,
     ) -> None:
+        if not isinstance(alias_per_stream, bool):
+            raise TypeError(f"alias_per_stream must be a bool, not {alias_per_stream!r}")
         for name, value in (
             ("depth", depth),
             ("input_size", input_size),
@@ -114,6 +135,7 @@ class Limits:
         }
         for name, field in values.items():
             object.__setattr__(self, name, field)
+        object.__setattr__(self, "alias_per_stream", alias_per_stream)
         nf, nfloor = _pair(alias_nodes)
         bf, bfloor = _pair(alias_bytes)
 
@@ -148,12 +170,14 @@ class Limits:
             scalar_size=16 * _MIB,
             documents=10_000,
             key_collisions=128,
+            alias_per_stream=True,
         )
 
     @classmethod
     def none(cls) -> Limits:
         """No limits at all. Only for input you trust completely."""
-        return cls(**dict.fromkeys(cls._FIELDS))
+        unset: dict[str, Any] = {name: None for name in cls._FIELDS if name != "alias_per_stream"}
+        return cls(**unset)
 
     def replace(
         self,
@@ -166,6 +190,7 @@ class Limits:
         documents: int | None = _KEEP,
         int_digits: int | None = _KEEP,
         key_collisions: int | None = _KEEP,
+        alias_per_stream: bool = _KEEP,
     ) -> Limits:
         """A copy with the fields you name changed; the others keep their values."""
         changes = {
@@ -177,8 +202,9 @@ class Limits:
             "documents": documents,
             "int_digits": int_digits,
             "key_collisions": key_collisions,
+            "alias_per_stream": alias_per_stream,
         }
-        fields = {name: getattr(self, name) for name in self._FIELDS}
+        fields: dict[str, Any] = {name: getattr(self, name) for name in self._FIELDS}
         fields.update({k: v for k, v in changes.items() if v is not _KEEP})
         return Limits(**fields)
 
@@ -194,6 +220,7 @@ class Limits:
         "documents",
         "int_digits",
         "key_collisions",
+        "alias_per_stream",
     )
 
     def __setattr__(self, name, value):
@@ -205,10 +232,14 @@ class Limits:
     def __eq__(self, other):
         if not isinstance(other, Limits):
             return NotImplemented
-        return self._native == other._native and self.key_collisions == other.key_collisions
+        return (self._native, self.key_collisions, self.alias_per_stream) == (
+            other._native,
+            other.key_collisions,
+            other.alias_per_stream,
+        )
 
     def __hash__(self):
-        return hash((self._native, self.key_collisions))
+        return hash((self._native, self.key_collisions, self.alias_per_stream))
 
     def __repr__(self):
         fields = ", ".join(f"{n}={getattr(self, n)!r}" for n in self._FIELDS)

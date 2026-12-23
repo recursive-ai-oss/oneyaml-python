@@ -88,9 +88,10 @@ _DIRECTIVE = re.compile(r"%([^ \t\r\n]+)([^\r\n]*)").match
 # the word they stand in, unlike for str.split.
 _PARAMS = re.compile(r"[^ \t]+").findall
 # A %TAG prefix (productions 93 to 95): URI characters, the first not a flow indicator.
-_TAG_PREFIX = re.compile(
-    r"(?![,\[\]])(?:[0-9A-Za-z\-#;/?:@&=+$,_.!~*'()\[\]]|%[0-9A-Fa-f]{2})+"
-).fullmatch
+# A run of characters is one step for the matcher, so that a long prefix costs no memory: only a
+# percent escape starts another.
+_URI_RUN = r"[0-9A-Za-z\-#;/?:@&=+$,_.!~*'()\[\]]*"
+_TAG_PREFIX = re.compile(rf"(?![,\[\]]){_URI_RUN}(?:%[0-9A-Fa-f]{{2}}{_URI_RUN})*").fullmatch
 _NONPRINTABLE = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]"
 )
@@ -396,7 +397,7 @@ def explicit_key_marks(s: str) -> dict[int, int]:
     is where an empty key is. Only an error report asks, so the text is read again."""
     marks: dict[int, int] = {}
     with suppress(YAMLError):  # the key in question was read before whatever fails
-        _parse(s, [(STREAM_START,)], sys.maxsize, False, marks)
+        _parse(s, [(STREAM_START,)], sys.maxsize, False, marks=marks)
     return marks
 
 
@@ -502,6 +503,98 @@ def _unpercent(text: str) -> str:
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:").match
 
 
+TAG_LIMIT_MESSAGE = "the expanded %TAG prefixes exceed the byte limit"
+
+
+class Extent:
+    """The UTF-8 bytes of a document up to an offset, each part counted once: the byte budget
+    scales with them, and it is asked again for every tag and alias past the floor."""
+
+    __slots__ = ("bytes", "end", "text")
+
+    def __init__(self, text: str, start: int) -> None:
+        self.text = text
+        self.end = start
+        self.bytes = 0
+
+    def over(self, spent: int, end: int, factor: int, floor: int) -> bool:
+        """Whether ``spent`` is past the budget of a document read up to ``end``."""
+        if spent <= floor:
+            return False
+        if end > self.end:
+            part = self.text[self.end : end]
+            self.bytes += (
+                len(part) if part.isascii() else len(part.encode("utf-8", "surrogatepass"))
+            )
+            self.end = end
+        return spent > factor * self.bytes
+
+
+def _held_bytes(part: str) -> int:
+    """The length in bytes of a part of a tag as the tag holds it: escaped ASCII decoded, other
+    escapes as written."""
+    return len(_unpercent(part).encode("utf-8", "surrogatepass"))
+
+
+class TagBudget:
+    """The tags of a parse written with a ``%TAG`` handle, held to the alias byte budget.
+
+    A prefix is written once and repeated in every tag that uses its handle, so a short input can
+    name far more text than it holds. Each use is charged the tag as it is written out, prefix
+    and suffix, before the tag is built. ``costs``
+    keeps what each tag built was charged, by identity, for readers that also charge aliases;
+    ``documents`` keeps, for each document, the length of the prefix of each handle it uses.
+
+    A tag is held to two budgets: that of its own document, and that of everything read of the
+    stream so far, since a call that returns a whole stream keeps every document's tags. A budget
+    that grows with the input is that of the text read up to the end of the tag itself: not of
+    the node it is on, whose end each reader would have to work out alike."""
+
+    __slots__ = (
+        "costs", "documents", "extent", "factor", "floor", "sizes", "spent", "stream", "text",
+        "total",
+    )  # fmt: skip
+
+    def __init__(self, factor: int, floor: int) -> None:
+        self.factor = factor
+        self.floor = floor
+        self.costs: dict[int, tuple[int, str]] = {}
+        self.documents: list[dict[str, int]] = []
+        # Set by the parse of a text that may declare a handle; until then there is nothing
+        # to count, and nothing below is set up.
+        self.text: str | None = None
+
+    def reset(self) -> None:
+        """A parse of the stream begins (again)."""
+        self.costs.clear()
+        self.total = 0
+        self.stream = Extent(self.text, 0)
+        self.start(0)
+        self.documents.clear()
+
+    def start(self, off: int) -> None:
+        """A document begins at ``off``: its budget is its own."""
+        self.spent = 0
+        self.sizes: dict[str, int] = {}
+        self.documents.append(self.sizes)
+        self.extent = Extent(self.text, off)
+
+    def charge(self, s: str, at: int, end: int, name: str, prefix: str, suffix: str) -> int:
+        """Count the tag at ``at`` (up to ``end``); returns what was counted."""
+        n = self.sizes.get(name)
+        if n is None:
+            n = self.sizes[name] = len(prefix.encode("utf-8", "surrogatepass"))
+        n += _held_bytes(suffix)
+        self.spent += n
+        self.total += n
+        # The stream's count is never the smaller one.
+        if self.total > self.floor:
+            over = self.extent.over(self.spent, end, self.factor, self.floor)
+            if self.stream.over(self.total, end, self.factor, self.floor) or over:
+                raise _fail(s, at, TAG_LIMIT_MESSAGE, "limit")
+        return n
+
+
 def _version_number(digits: str) -> int:
     """A part of a ``%YAML`` version. Past 64 bits its size no longer matters, and ``int`` refuses
     very long text."""
@@ -509,7 +602,13 @@ def _version_number(digits: str) -> int:
     return int(digits or "0") if len(digits) < 20 else 1 << 64
 
 
-def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> tuple[int, str]:
+def _resolve_tag(
+    s: str,
+    j: int,
+    handles: dict[str, str] | None,
+    flow: bool,
+    budget: TagBudget | None = None,
+) -> tuple[int, str]:
     """Scan the tag at ``j``; returns the end and the resolved tag."""
     if s.startswith("!<", j):
         a = j + 2
@@ -541,32 +640,53 @@ def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> 
         while p < len(suffix) and suffix[p] in _HEX and p < bad.start() + 3:
             p += 1
         raise _fail(s, e - len(suffix) + p, "a percent escape needs two hexadecimal digits")
-    if handle is None:
-        if not suffix:
-            return e, "!"  # the non-specific tag, which no %TAG directive redefines (6.9.1)
-        prefix = handles.get("!", "!") if handles else "!"
-        return e, prefix + _unpercent(suffix)
-    if handle == "":
+    if handle is None and not suffix:
+        return e, "!"  # the non-specific tag, which no %TAG directive redefines (6.9.1)
+    if not handles and not handle:  # no directive: the two handles every document has
+        if handle is None:
+            return e, "!" + _unpercent(suffix)
         if not suffix:
             raise _fail(s, e, "a tag with the !! handle needs a name")
-        prefix = handles.get("!!", "tag:yaml.org,2002:") if handles else "tag:yaml.org,2002:"
+        return e, "tag:yaml.org,2002:" + _unpercent(suffix)
+    if handle is None:
+        name = "!"
+        default = "!"
+    elif handle == "":
+        if not suffix:
+            raise _fail(s, e, "a tag with the !! handle needs a name")
+        name = "!!"
+        default = "tag:yaml.org,2002:"
+    else:
+        name = f"!{handle}!"
+        default = None
+        if not suffix:
+            raise _fail(s, e, "a tag with a named handle needs a name")
+        if not handles or name not in handles:
+            raise _fail(s, j, f"the tag handle {name} is not declared")
+    prefix = handles.get(name) if handles else None
+    if prefix is None:
+        return e, default + _unpercent(suffix)
+    # A handle a directive declares.
+    if budget is None or not suffix:  # "!!x!" and the like were refused above
         return e, prefix + _unpercent(suffix)
-    name = f"!{handle}!"
-    if not suffix:
-        raise _fail(s, e, "a tag with a named handle needs a name")
-    if not handles or name not in handles:
-        raise _fail(s, j, f"the tag handle {name} is not declared")
-    return e, handles[name] + _unpercent(suffix)
+    n = budget.charge(s, j, e, name, prefix, suffix)
+    tag = prefix + _unpercent(suffix)
+    budget.costs[id(tag)] = (n, tag)
+    return e, tag
 
 
-def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
+def parse_events(
+    s: str, max_depth: int = DEFAULT_MAX_DEPTH, budget: TagBudget | None = None
+) -> list[tuple]:
     """Parse decoded text into event tuples.
 
     Raises ``YAMLError``; the exception's ``raw_events`` holds the tuples read before the error
     (and its ``offset`` the index of the failing character)."""
+    if budget is not None and budget.text is None and "%TAG" in s:
+        budget.text = s  # offsets are the same in the copies parsed below
     bad = _NONPRINTABLE.search(s)
     if bad is not None and _QUOTED_ONLY(bad.group()):
-        return _parse_masked(s, max_depth)
+        return _parse_masked(s, max_depth, budget)
     stop = bad.start() if bad else -1
     at = stop
     message = "character not allowed in a YAML stream"
@@ -576,7 +696,7 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
         first = next(strays, None)
         if first is not None:
             if '"' in s or "'" in s:
-                events = _parse_quoted_boms(s, max_depth, [first, *strays])
+                events = _parse_quoted_boms(s, max_depth, [first, *strays], budget)
                 if events is not None:
                     return events
             stop = at = first[0]
@@ -591,7 +711,10 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
         s = s[:stop]
     ev: list[tuple] = [(STREAM_START,)]
     try:
-        _parse(s, ev, max_depth, stop >= 0)
+        counting = None if budget is None or budget.text is None else budget
+        if counting is not None:
+            counting.reset()  # a first try over a masked copy counts for nothing
+        _parse(s, ev, max_depth, stop >= 0, counting)
     except YAMLError as exc:
         if stop >= 0 and getattr(exc, "offset", 0) >= stop:
             if at != stop and not _is_complete(s, max_depth):
@@ -608,7 +731,7 @@ def parse_events(s: str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[tuple]:
 def _is_complete(s: str, max_depth: int) -> bool:
     """Whether ``s`` is a stream as it stands, nothing in it left open."""
     try:
-        _parse(s, [(STREAM_START,)], max_depth, False)
+        _parse(s, [(STREAM_START,)], max_depth, False, marks={})
     except YAMLError:
         return False
     return True
@@ -621,7 +744,7 @@ _QUOTED_ONLY = re.compile(_QUOTED_ONLY_CHARS).fullmatch
 _QUOTED_ONLY_ALL = re.compile(_QUOTED_ONLY_CHARS)
 
 
-def _parse_masked(s: str, max_depth: int) -> list[tuple]:
+def _parse_masked(s: str, max_depth: int, budget: TagBudget | None) -> list[tuple]:
     """Parse a stream that holds characters only quoted scalars may hold.
 
     They are swapped for stand-ins the parser accepts anywhere, then checked: one outside a
@@ -639,7 +762,7 @@ def _parse_masked(s: str, max_depth: int) -> list[tuple]:
     back = {ord(r): c for c, r in stand.items()}
     positions = [m.start() for m in _QUOTED_ONLY_ALL.finditer(s)]
     try:
-        events = parse_events(masked, max_depth)
+        events = parse_events(masked, max_depth, budget)
         err = None
     except YAMLError as exc:
         err = exc
@@ -664,7 +787,9 @@ def _parse_masked(s: str, max_depth: int) -> list[tuple]:
 _BOM_THEN_CONTENT = re.compile("\ufeff+[ \t]+(?=[^ \t\r\n#])").match
 
 
-def _parse_quoted_boms(s: str, max_depth: int, strays: list[tuple[int, int]]) -> list[tuple] | None:
+def _parse_quoted_boms(
+    s: str, max_depth: int, strays: list[tuple[int, int]], budget: TagBudget | None
+) -> list[tuple] | None:
     """Parse a stream with byte order marks that begin no document, which a quoted scalar may
     hold, inside a line or at the start of a continuation line.
 
@@ -685,7 +810,7 @@ def _parse_quoted_boms(s: str, max_depth: int, strays: list[tuple[int, int]]) ->
         return "".join(parts)
 
     try:
-        events = parse_events(mask(strays), max_depth)
+        events = parse_events(mask(strays), max_depth, budget)
         err = None
     except YAMLError as exc:
         err = exc
@@ -712,7 +837,7 @@ def _parse_quoted_boms(s: str, max_depth: int, strays: list[tuple[int, int]]) ->
             return None
         # Read again with only the quoted ones replaced: the others are judged as they are.
         try:
-            events = parse_events(mask(inside), max_depth)
+            events = parse_events(mask(inside), max_depth, budget)
             err = None
         except YAMLError as exc:
             err = exc
@@ -799,7 +924,12 @@ def _too_deep_as_a_key(ev: list[tuple], start: int, depth: int, max_depth: int) 
 
 
 def _parse(  # noqa: C901
-    s: str, ev: list[tuple], max_depth: int, truncated: bool, marks: dict[int, int] | None = None
+    s: str,
+    ev: list[tuple],
+    max_depth: int,
+    truncated: bool,
+    budget: TagBudget | None = None,
+    marks: dict[int, int] | None = None,
 ) -> None:
     n = len(s)
     app = ev.append
@@ -1036,7 +1166,7 @@ def _parse(  # noqa: C901
                     else:
                         if tag is not None:
                             raise fail(j, "a node has one tag")
-                        j, tag = _resolve_tag(s, j, handles, True)
+                        j, tag = _resolve_tag(s, j, handles, True, budget)
                     if j < n and s[j] not in " \t\r\n,]}":
                         raise fail(j, "a node property must be followed by a space")
                     m = skip(s, j)
@@ -1160,7 +1290,9 @@ def _parse(  # noqa: C901
                     tags = tags or {}
                     if parts[0] in tags:
                         raise fail(j, f"the tag handle {parts[0]} is declared twice")
-                    tags[parts[0]] = _unpercent(parts[1])
+                    # A reading made again for an error report builds no tag text: the first
+                    # one counted it, and may have stopped short of what is read here.
+                    tags[parts[0]] = _unpercent(parts[1]) if marks is None else "!"
                 saw_directive = True
                 i = dm.end()
                 continue
@@ -1175,6 +1307,8 @@ def _parse(  # noqa: C901
             i = j + 3
             handles = tags
             app((DOC_START, j, j + 3, True, version, tags))
+            if budget is not None:
+                budget.start(j)
         elif col == 0 and _marker_at(s, j):  # "..." with no document
             if saw_directive:
                 raise fail(j, "a directive needs a document start marker")
@@ -1188,6 +1322,8 @@ def _parse(  # noqa: C901
                 raise fail(j, "a directive needs a document start marker")
             handles = None
             app((DOC_START, j, j, False, None, None))
+            if budget is not None:
+                budget.start(j)
         anchors = set()
         last_end = j
         kinds: list[int] = []  # 0 sequence, 1 mapping
@@ -1280,7 +1416,7 @@ def _parse(  # noqa: C901
                         else:
                             if tag is not None:
                                 raise fail(j, "a node has one tag")
-                            j, tag = _resolve_tag(s, j, handles, False)
+                            j, tag = _resolve_tag(s, j, handles, False, budget)
                         if j < n and s[j] not in _WS:
                             raise fail(j, "a node property must be followed by a space")
                         pend = j
@@ -1793,3 +1929,23 @@ def _parse(  # noqa: C901
     if truncated:
         raise eof()
     app((STREAM_END, n))
+
+
+_BEFORE_TAG = re.compile(r"(?:&[^ \t\r\n,\[\]{}]*)?(?:[ \t\r\n]+|#[^\r\n]*)*").match
+
+
+def tag_span(text: str, off: int) -> tuple[int, int]:
+    """Where the tag of the node whose properties begin at ``off`` starts and ends."""
+    at = _BEFORE_TAG(text, off).end()
+    m = _TAG(text, at)
+    return (at, m.end()) if m else (at, at)
+
+
+def tag_handle(text: str, off: int) -> str | None:
+    """The handle of that tag as a ``%TAG`` directive names it; None when the node has no
+    shorthand tag with a suffix."""
+    m = _TAG(text, _BEFORE_TAG(text, off).end())
+    if m is None or not m.group(2):
+        return None
+    handle = m.group(1)
+    return "!" if handle is None else f"!{handle}!" if handle else "!!"

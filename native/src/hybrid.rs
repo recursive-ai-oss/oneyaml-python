@@ -25,6 +25,7 @@ use crate::limits::Lim;
 use crate::ops::{self, Conv, Mode};
 use crate::pyevents::Maker;
 use crate::reader::{Builder, PIPELINE_DEPTH, PIPELINE_MIN, internal_error, poll_signals, spawn};
+use crate::tagcost::TagMeter;
 
 /// Events between looks for a pending signal.
 const SIGNAL_EVERY: usize = 4096;
@@ -139,10 +140,20 @@ fn drive<'py, 's>(
     let mut documents = 0usize;
     let mut n = 0usize;
     let fail = |f: Fail| to_pyerr(py, text, f, None);
+    let mut meter = TagMeter::default();
+    // Every event is counted before its tag is resolved here or in a deferred node.
+    let mut charge = |builder: &mut Builder<'py, 's>, ev: &Ev<'s>| match meter.event(ev, &lim) {
+        Ok(None) => Ok(()),
+        Ok(Some(c)) => builder.charge_tag(c),
+        Err(f) => Err(Fail::new(f.category, f.message, f.at)),
+    };
     while let Some(ev) = events.next() {
         n += 1;
         if n % SIGNAL_EVERY == 0 {
             poll_signals(py).map_err(fail)?;
+        }
+        if matches!(ev.kind(), EventKind::Directive(_)) {
+            charge(&mut builder, &ev).map_err(fail)?;
         }
         match ev.kind() {
             EventKind::Trivia(_)
@@ -161,6 +172,7 @@ fn drive<'py, 's>(
             EventKind::Alias if builder.has_holes() => return Ok(None),
             _ => {}
         }
+        charge(&mut builder, &ev).map_err(fail)?;
         let tagged = matches!(
             ev.kind(),
             EventKind::Scalar { .. }
@@ -228,6 +240,9 @@ fn drive<'py, 's>(
                             poll_signals(py).map_err(fail)?;
                         }
                         current = events.next();
+                        if let Some(e) = &current {
+                            charge(&mut builder, e).map_err(fail)?;
+                        }
                     }
                 }
                 if stop || depth > 0 {

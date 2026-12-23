@@ -300,3 +300,33 @@ def test_a_call_on_a_half_made_edit_says_the_document_is_in_use(api, monkeypatch
     monkeypatch.setattr(_edit, "splice", splice)
     del doc["b"]
     assert met and str(doc) == "a: 1\n"
+
+
+# A copy keeps text a YAML 1.1 reader would misread as it was written, plain or quoted. It is
+# charged by its length, or by that of its text where quotes make it longer than the string and
+# what separates it from the next one.
+@pytest.mark.parametrize(
+    "scalar, length",
+    [("1:" * 150 + "1", 301), ("'" + "1" * 301 + "'", 302)],
+    ids=["plain", "quoted"],
+)
+def test_a_copy_charges_text_that_stays_as_written_by_its_length(api, request, scalar, length):
+    if api.name == "native" and length != len(scalar):
+        reason = "the engine counts the value of a copied scalar, not the text written for it"
+        request.applymarker(pytest.mark.xfail(strict=True, reason=reason))
+
+    def copy(doc):
+        doc.patch([{"op": "copy", "from": "/a", "path": "/b"}])
+
+    def needed(text):
+        src = f"x: &x {text}\na: [*x, *x, *x]\n"
+        low, high = 0, 100_000
+        while low < high:
+            middle = (low + high) // 2
+            if accepted(Limits(alias_bytes=middle), copy, src):
+                high = middle
+            else:
+                low = middle + 1
+        return low
+
+    assert needed(scalar) == needed("w" * length)

@@ -9,14 +9,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 from urllib.parse import unquote
 
-from .._types import Tagged
+from .._limits import _NONE
+from .._types import FrozenMapping, Tagged, WideFloat
+from . import _bounds as B
 from . import _edit as E
 from . import _runs as R
 from . import _tree as T
 from . import _write as W
+from ._cost import text_bytes
 from ._tree import K_ALIAS, K_MAP, K_SEQ, Doc
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
@@ -135,13 +139,74 @@ def strip_nulls(v: Any) -> Any:
     return out
 
 
+# How often a copied byte counts against the alias byte budget: a copy is held as a value while
+# it is written, which takes several times its text.
+_COPY_WEIGHT = 3
+
+
+def _too_much() -> Exception:
+    return E.refuse("limit", "the patch copies more than the alias limits allow")
+
+
+def _value_size(v: Any) -> int:
+    """About the bytes a scalar and what separates it from the next one take written out."""
+    if isinstance(v, str):
+        return text_bytes(v) + 1
+    if v is None:
+        return 4
+    t = type(v)
+    if t is bool:
+        return 5
+    if t is bytes:
+        return len(v) * 4 // 3 + 1
+    if t is WideFloat:
+        return len(v.exact) + 1
+    return 8
+
+
+def _written_size(value: Any) -> int:
+    """About the bytes a value that is copied or moved takes written out, shared parts counted
+    each time: its scalars with their tags as they will be written, and a few bytes for each
+    node. Indentation is left to the bound on the writing."""
+    total = 0
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        t = type(v)
+        if t is W.Source:
+            # The larger of the value and its text as the source has it, escapes and all.
+            token = 0 if v.token is None else text_bytes(v.token)
+            total += text_bytes(v.spelled) + max(_value_size(v.value), token)
+        elif t is Tagged:
+            total += text_bytes(v.tag)
+            stack.append(v.value)
+        else:
+            total += 2
+            if t is dict or t is FrozenMapping:
+                stack.extend(v.keys())
+                stack.extend(v.values())
+            else:
+                stack.extend(v)
+    return total
+
+
+class _CopyBounds(B.Bounds):
+    """The limits of a copy or move while it writes: what the alias byte budget leaves is one
+    more bound on the size of the document, so that writing stops as soon as it is passed."""
+
+    __slots__ = ()
+
+    def too_large(self) -> E.Refusal:
+        return _too_much()  # type: ignore[return-value]
+
+
 class Patcher:
     def __init__(self, doc: Doc, limits: Any) -> None:
         self.doc = doc
         self.limits = limits
         self.copied = 0
         _d, nf, nfl, bf, bfl, *_ = limits._native
-        self.copy_budget = max(bf * len(doc.text), bfl)
+        self.copy_budget = max(bf * text_bytes(doc.text), bfl)
         self.copied_nodes = 0
         self.node_budget = max(nf * len(doc.kind), nfl)
         self.skip = self.penalty = 0
@@ -153,26 +218,62 @@ class Patcher:
         loc = E.locate(self.doc, tokens)
         return T.value_of(self.doc, loc.row, self.limits, read=T.exact_scalar)
 
-    def charge(self, loc: E.Loc) -> None:
-        """A copy writes out what aliases stand for: charge it to the byte budget."""
+    def take(self, loc: E.Loc) -> tuple[Any, int]:
+        """The value at ``loc`` and the length of the source text it stands in, aliases
+        followed, having held the number of nodes it stands for to the alias budget."""
         doc = self.doc
-        r = loc.row
-        if K_ALIAS in doc.kind:
-            if doc.kind[r] == K_ALIAS:
-                r = T.alias_map(doc)[r]
-            nodes, size = T.expansion(doc)
-            b = size[r]
-            n = nodes[r]
-        else:
-            b = doc.en[r] - doc.st[r]
-            n = doc.sz[r]
-        self._count(b, n)
-
-    def _count(self, b: int, n: int) -> None:
-        self.copied += b
+        r = T.follow(doc, loc.row)
+        n = T.expansion(doc)[0][r] if K_ALIAS in doc.kind else doc.sz[r]
         self.copied_nodes += n
-        if self.copied > self.copy_budget or self.copied_nodes > self.node_budget:
-            raise E.refuse("limit", "the patch copies more than the alias limits allow")
+        if self.copied_nodes > self.node_budget:
+            raise _too_much()
+        value = T.value_of(doc, loc.row, self.limits, read=_source_reader())
+        return value, text_bytes(doc.text[doc.ps[r] : doc.en[r]])
+
+    def charge(self, size: int) -> None:
+        """Charge ``size`` bytes about to be written by a copy to the alias byte budget."""
+        self.copied += size * _COPY_WEIGHT
+        if self.copied > self.copy_budget:
+            raise _too_much()
+
+    def writing(
+        self,
+        spent: int,
+        freed: int,
+        dst: list[str],
+        write: Callable[[], object],
+        run: R.Appends | None = None,
+    ) -> bool:
+        """Run ``write``, the writing of a copy or move, and charge it for the text it adds to
+        the document where that is more than the estimate already charged. The name ``dst``
+        gives the new entry, and its punctuation, are the patch's own text and are free.
+        ``spent`` is what had been charged before the operation, and ``freed`` the most that
+        ``write`` takes away only after it has added. With ``run``, ``write`` adds to it and
+        leaves the document for later: it may answer False, having written nothing, and then so
+        does this."""
+        doc = self.doc
+        outer = doc.bounds
+        # A run leaves the text alone, so only what each step adds is counted.
+        before = 0 if run else B.utf8_len(doc.text)
+        limited = outer is not None and outer.max_size < _NONE
+        size = outer.size if limited else before
+        named = B.utf8_len("/".join(dst)) + 8
+        cap = size + self.copy_budget - spent + freed + named
+        inner = None
+        if not limited or cap < outer.max_size:
+            depth, scalar = (outer.depth, outer.scalar) if outer is not None else (_NONE, _NONE)
+            inner = doc.bounds = _CopyBounds(depth, cap, scalar, size)
+        made = write() is not False
+        if inner is not None:
+            doc.bounds = outer
+            if limited:
+                outer.size = inner.size
+        if made:
+            added = B.utf8_len(run.parts[-1]) if run else B.utf8_len(doc.text) - before
+            self.copied = max(self.copied, spent + added - named)
+            if self.copied > self.copy_budget:
+                raise _too_much()
+        return made
 
     # ---- runs of like operations ---------------------------------------------------------
 
@@ -259,11 +360,14 @@ class Patcher:
                     if at is None:
                         at = found[tuple(src)] = E.locate(doc, src)
                     r = at.row
-                    before = self.copied, self.copied_nodes
-                    self._count(doc.en[r] - doc.st[r], doc.sz[r])
-                    value = T.value_of(doc, r, self.limits, read=_as_written)
-                    if not out.add(value):
-                        self.copied, self.copied_nodes = before
+                    # Charged as ``copy`` charges one.
+                    spent, nodes = self.copied, self.copied_nodes
+                    size = text_bytes(doc.text[doc.ps[r] : doc.en[r]])
+                    self.charge(size)
+                    value, _ = self.take(at)
+                    self.charge(max(_written_size(value) - size, 0))
+                    if not self.writing(spent, 0, toks, partial(out.add, value), out):
+                        self.copied, self.copied_nodes = spent, nodes
                         break
                 j += 1
         except E.Refusal as refusal:
@@ -315,8 +419,15 @@ class Patcher:
 
     def copy(self, src: list[str], dst: list[str]) -> None:
         loc = E.locate(self.doc, src)
-        self.charge(loc)
-        self.add(dst, T.value_of(self.doc, loc.row, self.limits, read=_as_written))
+        # The source text first, so that a refused copy costs little; then what writing the
+        # value out adds to it (what aliases stand for, above all).
+        r = T.follow(self.doc, loc.row)
+        spent = self.copied
+        size = text_bytes(self.doc.text[self.doc.ps[r] : self.doc.en[r]])
+        self.charge(size)
+        value, _ = self.take(loc)
+        self.charge(max(_written_size(value) - size, 0))
+        self.writing(spent, 0, dst, lambda: self.add(dst, value))
 
     def move(self, src: list[str], dst: list[str]) -> None:
         doc = self.doc
@@ -328,8 +439,10 @@ class Patcher:
         loc = E.locate(doc, src)
         if loc.alias:
             raise E.refuse("refused-alias", "the path goes through an alias")
-        self.charge(loc)
-        value = T.value_of(doc, loc.row, self.limits, read=_as_written)
+        spent = self.copied
+        value, size = self.take(loc)
+        # What is moved leaves its place, so only what writing it out adds is charged.
+        self.charge(max(_written_size(value) - size, 0))
         first = loc.key if loc.key >= 0 else loc.row
         E.check_anchors_free(doc, first, loc.row + doc.sz[loc.row], None)
         # both parents mappings, and the destination not above the source: write first, so the
@@ -341,13 +454,17 @@ class Patcher:
             and not (len(dst) < len(src) and src[: len(dst)] == dst)
             and self._parent_is_map(dst)
         )
-        if both_maps:
-            # The entry that is leaving is no neighbour of the new one.
-            self.add(dst, value, loc.key)
-            self.remove(src)
-        else:
-            self.remove(src)
-            self.add(dst, value)
+
+        def write() -> None:
+            if both_maps:
+                # The entry that is leaving is no neighbour of the new one.
+                self.add(dst, value, loc.key)
+                self.remove(src)
+            else:
+                self.remove(src)
+                self.add(dst, value)
+
+        self.writing(spent, size if both_maps else 0, dst, write)
 
     def _parent_is_map(self, dst: list[str]) -> bool:
         loc = E.locate(self.doc, dst[:-1])
@@ -445,7 +562,22 @@ class Patcher:
                 raise waiting[-1][2]
 
 
-def _as_written(doc: Doc, r: int, cap: int | None, wide: dict) -> Any:
+def _source_reader() -> Callable[[Doc, int, int | None, dict], W.Source]:
+    """``_as_written`` for one copy or move. A node that aliases name many times is read once,
+    and a tag written out in full is built once, however many nodes carry it."""
+    nodes: dict[int, W.Source] = {}
+    tags: dict[str, str] = {}
+
+    def read(doc: Doc, r: int, cap: int | None, wide: dict) -> W.Source:
+        node = nodes.get(r)
+        if node is None:
+            node = nodes[r] = _as_written(doc, r, cap, wide, tags)
+        return node
+
+    return read
+
+
+def _as_written(doc: Doc, r: int, cap: int | None, wide: dict, tags: dict[str, str]) -> W.Source:
     """``exact_scalar`` for what a copy or move takes along: it is written with the quotes,
     tag and spelling it has."""
     value = T.exact_scalar(doc, r, cap, wide)
@@ -460,7 +592,9 @@ def _as_written(doc: Doc, r: int, cap: int | None, wide: dict) -> Any:
         # New text is read without the directives of the document: a handle they declare or
         # redefine is written out in full.
         if not _reads_alone(spelled, tag):
-            spelled = W.tag_text(tag)
+            spelled = tags.get(tag)
+            if spelled is None:
+                spelled = tags[tag] = W.tag_text(tag)
     token = block = None
     if style in "|>":
         moved = E.moved_block(doc, r, text)

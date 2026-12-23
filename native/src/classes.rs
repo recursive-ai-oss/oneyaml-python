@@ -10,6 +10,7 @@ static MAKE_ERROR: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static MAKE_PATCH_ERROR: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static TAGGED: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static FROZEN_MAPPING: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static VIEW: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static FREEZE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static WIDE_FLOAT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static INT_TEXT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
@@ -46,6 +47,11 @@ pub fn tagged<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
 
 pub fn frozen_mapping<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
     lookup(py, &FROZEN_MAPPING, "oneyaml._types", "FrozenMapping")
+}
+
+/// The base class of the views of a document.
+pub fn view<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    lookup(py, &VIEW, "oneyaml._document", "_Node")
 }
 
 pub fn freeze<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {

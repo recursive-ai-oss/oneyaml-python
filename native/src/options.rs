@@ -21,6 +21,7 @@ use crate::input::with_text;
 use crate::limits::Lim;
 use crate::ops::{self, Conv, Op};
 use crate::reader::{Builder, Hooks, R, poll_signals, run};
+use crate::tagcost::TagMeter;
 
 /// Events between looks for a pending signal.
 const SIGNAL_EVERY: usize = 4096;
@@ -77,6 +78,8 @@ fn hooked<'py, 's>(
     let mut all = Vec::new();
     // The anchor names of the current document, to find an alias that has none.
     let mut names: HashSet<&str> = HashSet::new();
+    let mut meter = TagMeter::default();
+    let lim = builder.lim();
     for (n, ev) in oneyaml_syntax::events_with(text, settings).enumerate() {
         if n % SIGNAL_EVERY == SIGNAL_EVERY - 1 {
             poll_signals(py)?;
@@ -95,6 +98,15 @@ fn hooked<'py, 's>(
                 }
             }
             _ => {}
+        }
+        match meter.event(&ev, &lim) {
+            Ok(None) => {}
+            Ok(Some(c)) => all.push(Op::Charge(c)),
+            // Met while building, after what comes before it.
+            Err(f) => {
+                all.push(Op::Fail(f));
+                break;
+            }
         }
         match ops::translate(&ev, conv) {
             Some(Op::Fail(f)) if ev.is_error() || f.category == "unresolved-tag" => {
@@ -162,7 +174,7 @@ fn needs_events(all: &[Op<'_>], tags: Option<&Bound<'_, PyDict>>) -> R<bool> {
                 calls.clear();
                 continue;
             }
-            Op::DocEnd => continue,
+            Op::DocEnd | Op::Charge(_) => continue,
             // Building stops here.
             Op::Fail(_) => break,
             Op::Open { map, props, .. } => {

@@ -1212,7 +1212,7 @@ def _put_block(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end) -> bool:
         return False  # the comment below would be read as content
     for style in (tv.style,) if moved else W.block_styles(tv.hint):
         if moved:
-            res = tv.written(ci, par, nl)
+            res = tv.written(ci, par, nl, _largest(doc))
         else:
             res = W.block_scalar(tv, style, ci, nl, chomp, par, False, _largest(doc))
         if res is None:
@@ -1350,8 +1350,8 @@ def _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow
     inner = tv.value if isinstance(tv, Tagged) else tv
     hinted = getattr(inner, "hint", None)  # a Flow or Block wrapper
     if pflow or (hinted == "f" if hinted else old_flow):
-        flow = W.flow_text(tv, None)
         a, b, prefix, suffix = _inline_target(doc, loc, slot_kind, ind_end)
+        flow = W.flow_text(tv, None, doc.bounds, text[a:b])
         full = prefix + pr + flow + _header_comment(doc, r) + suffix
         base = a + len(prefix) + len(pr)
         if doc.bounds is not None:
@@ -1641,9 +1641,9 @@ def _insert_flow(
         hint = None  # a new collection's strings are not its siblings' kind
     if is_map:
         ktxt = W.scalar_inline(key, key_hint, True, True)[0]
-        item = ktxt + ": " + W.flow_text(value, hint)
+        item = ktxt + ": " + W.flow_text(value, hint, doc.bounds)
     else:
-        item = W.flow_text(value, hint)
+        item = W.flow_text(value, hint, doc.bounds)
     if doc.bounds is not None:
         doc.bounds.fits(item, "")
     n = doc.sz[p]

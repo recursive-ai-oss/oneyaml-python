@@ -1,11 +1,13 @@
 """A patch with many removals from one collection, or many appends to one sequence, writes what
 its operations write one by one, and does not go over the document once for each."""
 
+from functools import partial
+
 import pytest
 
 import oneyaml
-from oneyaml import _api, _pure
-from oneyaml._pure import _edit, _tree
+from oneyaml import Tagged, _api, _pure
+from oneyaml._pure import _edit, _patch, _tree
 
 
 def lines(n):
@@ -30,7 +32,7 @@ def adds(path, *values):
 
 
 def copies(source, path, n):
-    return [{"op": "copy", "from": source, "path": path}] * n
+    return [{"op": "copy", "from": source, "path": path} for _ in range(n)]
 
 
 RUNS = {
@@ -164,3 +166,109 @@ def test_the_work_on_the_document_does_not_grow_with_the_run(monkeypatch, source
     small = work(monkeypatch, source(50), patch(50), _pure)
     large = work(monkeypatch, source(800), patch(800), _pure)
     assert small == large
+
+
+# ---- the limits, held as by single operations ----------------------------------------------------
+
+
+LONG = "t" * 200
+TAGGED = Tagged("!" + LONG, "x")
+DEEP = [[[[1]]]]
+
+SOURCES = {
+    "plain": "v: abcdefgh\n",
+    "not ascii": "v: äöüäöü\n",
+    "long tag": f"v: !{LONG} x\n",
+    "prefixed tag": f"%TAG !e! tag:e.example,2000:{LONG}/\n---\nv: !e!a x\n",
+    "tagged collection": f"v: !{LONG} [a, !{LONG} b]\n",
+    "aliases": "a: &a abcdefgh\nv: [*a, *a]\n",
+}
+ENDS = {"flow": "f: []\n", "block": "f:\n- a\n"}
+
+HELD = {}
+for end, tail in ENDS.items():
+    for name, head in SOURCES.items():
+        HELD[f"copies, {name}, {end}"] = (head + tail, copies("/v", "/f/-", 6), "alias_bytes")
+        HELD[f"copies, {name}, {end}, size"] = (head + tail, copies("/v", "/f/-", 6), "input_size")
+    HELD[f"copies, nodes, {end}"] = (
+        "v: [a, b, c]\n" + tail,
+        copies("/v", "/f/-", 6),
+        "alias_nodes",
+    )
+    for name, value in {
+        "a long tag": TAGGED,
+        "a long string": LONG,
+        "a shared list": [[LONG]] * 3,
+    }.items():
+        values = ["a", "b", "c", "d", value, value, "e"]
+        for limit in ("input_size", "scalar_size"):
+            HELD[f"adds, {name}, {end}, {limit}"] = (tail, adds("/f/-", *values), limit)
+    # Under mappings, so that the document nests deeper than the patch that is handed in.
+    under = "a:\n b:\n  c:\n   d:\n    e:\n     " + tail.replace("\n-", "\n     -")
+    deep = adds("/a/b/c/d/e/f/-", 1, 2, 3, 4, DEEP, 5)
+    HELD[f"adds, nesting, {end}"] = (under, deep, "depth")
+    HELD[f"removals then appends, {end}"] = (
+        lines(12) + tail,
+        removes("/k1", "/k2", "/k3", "/k4", "/k5") + adds("/f/-", *[LONG] * 6),
+        "input_size",
+    )
+
+# Far to the right, each new line costs its indentation: more than the value was charged for.
+for limit in ("alias_bytes", "input_size"):
+    source = "v: x\nf:\n" + " " * 200 + "- a\n"
+    HELD[f"copies, indented, {limit}"] = (source, copies("/v", "/f/-", 6), limit)
+
+
+def limits_with(limit, value):
+    if limit in ("alias_bytes", "alias_nodes"):
+        value = (0, value)
+    return oneyaml.Limits(**{limit: value})
+
+
+def outcome(source, ops, limits):
+    """The refusal, if any, and the text the document is left with."""
+    doc = oneyaml.parse(source, limits=limits)
+    try:
+        doc.patch(ops)
+    except oneyaml.PatchError as err:
+        assert str(doc) == source
+        # Nothing of the refused patch is left or charged: its first steps still go in.
+        doc.patch(ops[: err.index])
+        return (err.category, err.index, err.message), str(doc)
+    return None, str(doc)
+
+
+def smallest_limit(source, ops, limit):
+    low, high = 0, 1 << 16
+    while low < high:
+        middle = (low + high) // 2
+        try:
+            oneyaml.parse(source, limits=limits_with(limit, middle)).patch(ops)
+        except oneyaml.YAMLError:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+@pytest.mark.parametrize("source, ops, limit", HELD.values(), ids=HELD)
+def test_a_run_is_held_to_the_limits_as_single_operations_are(monkeypatch, source, ops, limit):
+    monkeypatch.setattr(_api, "_impl", _pure)
+
+    def one_by_one(call):
+        with monkeypatch.context() as m:
+            m.setattr(_patch.Patcher, "run", lambda *args: 0)
+            return call()
+
+    least = one_by_one(lambda: smallest_limit(source, ops, limit))
+    assert 0 < least < 1 << 16
+    for value in (least, least - 1):
+        try:
+            oneyaml.parse(source, limits=limits_with(limit, value))
+        except oneyaml.YAMLError:
+            continue  # the limit is below what the source itself needs
+        limits = limits_with(limit, value)
+        single = one_by_one(partial(outcome, source, ops, limits))
+        assert outcome(source, ops, limits) == single
+        assert (single[0] is None) == (value == least)
+        assert single[0] is None or single[0][0] == "limit"

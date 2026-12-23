@@ -28,9 +28,11 @@ from collections.abc import (
     ValuesView,
 )
 from dataclasses import dataclass
+from operator import index
 from typing import TYPE_CHECKING, Any, NamedTuple, overload
 
 from . import _api, _styles
+from ._convert import plain_of
 from ._errors import EditError, LimitError, PatchError, YAMLError
 from ._json import read_json
 from ._limits import Limits
@@ -225,7 +227,7 @@ def _prepared(core: _Core, value: Any, pure: bool = False) -> Any:
     if type(value) in _PLAIN:
         return value  # a plain scalar runs no code of the caller's to read
     if isinstance(value, _Node):
-        value = value.to_python()
+        value = plain_of(value, _Node)
     if not (pure and hasattr(core.h, "reload")):
         try:
             return core.h.prepare(value)
@@ -440,6 +442,15 @@ def _fill(node: _Node, how: str, value: Any) -> bool:
     return True
 
 
+def _read_whole(view: Any, kind: str) -> Any:
+    """The data of a view of a ``kind``, read in one go, so that what its aliases bring into an
+    edit is counted together, not item by item. Another kind of node is left as it is."""
+    if view._kind() != kind:
+        return view
+    data = plain_of(view, _Node)
+    return data.value if isinstance(data, Tagged) else data
+
+
 def _token(key: Any) -> Any:
     """The path token for a mapping key: text as it is, other scalars as themselves."""
     if isinstance(key, (str, int, float, tuple, FrozenMapping, Tagged)) or key is None:
@@ -523,7 +534,22 @@ class _Node:
             self._h()
             if self._kind() != "sequence":
                 raise TypeError("only a sequence can be sliced")
-            return [self[i] for i in range(*key.indices(len(self)))]
+            wanted = slice(
+                *(None if x is None else index(x) for x in (key.start, key.stop, key.step))
+            )
+
+            def read_slice() -> list:
+                tick = self._core.tick
+                h = self._h()
+                indices = range(*wanted.indices(self._length(h)))
+                # One read, so that what its aliases bring in again is counted together.
+                items, nested = h.items(self._d, list(self._path), list(indices))
+                for p in nested:
+                    items[p] = self._view((*self._path, str(indices[p])), tick)
+                return items
+
+            with self._core.lock:
+                return _steady(self._core, read_slice)
         if type(key) not in _PLAIN:
             key = plain_key(key)
 
@@ -697,12 +723,12 @@ class _Node:
 
     def __eq__(self, other: Any) -> Any:
         if isinstance(other, _Node):
-            other = other.to_python()
-        return self.to_python() == other
+            other = other._held()
+        return self._held() == other
 
     def __repr__(self) -> str:
         try:
-            shown = repr(self.to_python())
+            shown = repr(self._held())
         except StaleViewError:
             shown = "stale"
         return f"<{type(self).__name__} {shown}>"
@@ -717,6 +743,11 @@ class _Node:
         return self.to_python()
 
     # -- reading and facts
+
+    def _held(self) -> Any:
+        """The data the node holds, for comparing and printing. These never go through a
+        ``to_python`` of the caller's, whose result could hold this very node."""
+        return _Node.to_python(self)
 
     def to_python(self) -> Any:
         """The node as plain Python data, as ``loads`` would read it."""
@@ -802,6 +833,8 @@ class MappingView(_Node, MutableMapping):
 
     def update(self, other: Any = (), /, **kwargs: Any) -> None:
         """As ``dict.update``, all or nothing."""
+        if isinstance(other, _Node):
+            other = _read_whole(other, "mapping")
         given = _Given()
         MutableMapping.update(given, other, **kwargs)  # type: ignore[call-overload]
         # Every key and value is read before the first is written.
@@ -813,7 +846,7 @@ class MappingView(_Node, MutableMapping):
         if pairs and self._kind() == "empty":
             if not all(isinstance(key, str) for key, _ in pairs):
                 raise TypeError("only a str key can start a mapping in an empty document")
-            first = {k: v.to_python() if isinstance(v, _Node) else v for k, v in pairs}
+            first = {k: plain_of(v, _Node) if isinstance(v, _Node) else v for k, v in pairs}
             if _fill(self, "set", _prepared(self._core, first, pure=True)):
                 return
         ready = [(key, _prepared(self._core, value)) for key, value in pairs]
@@ -905,6 +938,8 @@ class SequenceView(_Node, MutableSequence):
             values = list(self)
             if any(isinstance(value, _Node) for value in values):
                 raise EditError("reverse() works only on a sequence of scalars", category="other")
+            # What aliases stand for is written out, so it is held to the limits as one read.
+            self._held()
 
             def steps() -> None:
                 for i, value in enumerate(reversed(values)):
@@ -915,6 +950,8 @@ class SequenceView(_Node, MutableSequence):
     def extend(self, values: Iterable[Any]) -> None:
         """Append each of ``values``, all or nothing."""
         # Read and converted before the first is written.
+        if isinstance(values, _Node):
+            values = _read_whole(values, "sequence")
         ready = [_prepared(self._core, value) for value in list(values)]
 
         def steps() -> None:
@@ -1049,6 +1086,9 @@ class Document(_Node):
     ``in``. ``str(doc)``, ``bytes(doc)`` and :meth:`dump` write the whole stream. An empty or
     comment-only document has no entries; setting a ``str`` key, or a merge patch, makes it a
     block mapping below its comments.
+
+    ``==`` and ``repr`` of a document do not use an overridden ``to_python()``, while dumps,
+    copies and edits do.
     """
 
     __slots__ = ("_root",)
@@ -1141,6 +1181,9 @@ class Document(_Node):
                 if kind == "sequence" and name in _SEQUENCE_API:
                     return getattr(SequenceView(self._core, self._d, ()), name)
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _held(self) -> Any:
+        return Document.to_python(self)
 
     def to_python(self) -> Any:
         """The document as plain Python data, as ``loads`` would read it."""
@@ -1264,7 +1307,7 @@ class Document(_Node):
     def _apply(self, how: str, patch: Any) -> None:
         core, d = self._core, self._d
         if isinstance(patch, _Node):
-            patch = patch.to_python()
+            patch = plain_of(patch, _Node)
         text = isinstance(patch, (str, bytes, bytearray, memoryview))
         if text:
             patch = read_json(patch, core.limits)
@@ -1303,7 +1346,7 @@ class Document(_Node):
                 core.invalidate()
 
     def __repr__(self) -> str:
-        return f"<Document {self.to_python()!r}>"
+        return f"<Document {self._held()!r}>"
 
 
 def _check_pointer(pointer: Any) -> None:

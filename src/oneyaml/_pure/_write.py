@@ -387,7 +387,7 @@ class Layout:
         self.key_hint = key_hint
 
 
-def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
+def _key_text(k: Any, lay: Layout, bounds: Any = None) -> tuple[str, bool]:
     """A mapping key as text, and whether it needs the explicit ``? `` form (it is too long to
     be an implicit key)."""
     if type(k) is Source:
@@ -405,17 +405,25 @@ def _key_text(k: Any, lay: Layout) -> tuple[str, bool]:
         return text, len(text) > 1024
     if isinstance(k, Tagged) or _is_map(k) or isinstance(k, (list, tuple)):
         # A collection used as a key: the explicit form, the key itself in flow style.
-        return flow_text(k, None), True
+        return flow_text(k, None, bounds), True
     raise TypeError(f"cannot write a {type(k).__name__} as a mapping key")
 
 
-def flow_text(v: Any, hint: Any = None) -> str:
+def flow_text(v: Any, hint: Any = None, bounds: Any = None, gone: str = "") -> str:
     """A value in flow style on one line."""
+    room = None if bounds is None else bounds.room(gone)
+    size = counted = 0
     out: list[str] = []
     # Work items: strings are output as they are; ("v", value) are still to be written; a
     # tuple ("close", text) ends a collection.
     work: list[Any] = [("v", v)]
     while work:
+        if room is not None:
+            while counted < len(out):
+                size += len(out[counted])
+                counted += 1
+            if size > room:
+                raise bounds.too_large()
         w = work.pop()
         if type(w) is str:
             out.append(w)
@@ -500,12 +508,19 @@ class MovedBlock(str):
         digit = next((c for c in self.indicator.split("#")[0] if c in "123456789"), None)
         return par + int(digit) if digit else ci
 
-    def written(self, ci: int, par: int, nl: str) -> tuple[str, int]:
+    def written(self, ci: int, par: int, nl: str, largest: int | None = None) -> tuple[str, int]:
         """The scalar under a parent at column ``par``, and the line breaks its value ends
-        with."""
-        pad = " " * self.indent(ci, par)
+        with. Over ``largest`` characters it is not put together: ``Unbuilt``."""
+        ci = self.indent(ci, par)
+        breaks = len(self) - len(self.rstrip("\n"))
+        head = self.style + self.indicator
+        if largest is not None:
+            size = len(head) + len(nl) * len(self.lines) + sum(map(len, self.lines))
+            if size + ci * (len(self.lines) - self.lines.count("")) > largest:
+                return Unbuilt(head), breaks
+        pad = " " * ci
         body = "".join(nl + (pad + line if line else "") for line in self.lines)
-        return self.style + self.indicator + body, len(self) - len(self.rstrip("\n"))
+        return head + body, breaks
 
 
 def block_text(
@@ -563,7 +578,7 @@ def block_text(
         cur = None
         if is_map:
             k, x = ent
-            ktxt, explicit = _key_text(k, lay if len(stack) == 1 else bare)
+            ktxt, explicit = _key_text(k, lay if len(stack) == 1 else bare, bounds)
             if explicit:
                 out.append(lead + "? " + ktxt)
                 line = " " * ind + ":"
@@ -577,7 +592,7 @@ def block_text(
             tag = tag_text(x.tag)
             x = x.value
         if (type(x) is StyledDict or type(x) is StyledList) and x.hint == "f" and x:
-            out.append(line + " " + (tag + " " if tag else "") + flow_text(x))
+            out.append(line + " " + (tag + " " if tag else "") + flow_text(x, None, bounds, gone))
             continue
         if _is_map(x) and x:
             if is_map or tag:
@@ -605,13 +620,15 @@ def block_text(
             # The bytes are kept, unless a line that follows would become part of the value.
             ci = ind + (step if is_map else 2)
             last = all(f[1] >= len(f[0]) for f in stack)
-            text, t = x.written(ci, ind, nl)
+            text, t = x.written(ci, ind, nl, room)
             extra = 0
             if x.keeps():
                 extra = t - following if last else t - 1
             if last and after is not None and after >= ci:
                 extra = -1
             if extra >= 0:
+                if type(text) is Unbuilt:
+                    raise bounds.too_large()
                 out.append(line + " " + (tag + " " if tag else "") + text + nl * extra)
                 continue
             x = str.__str__(x)

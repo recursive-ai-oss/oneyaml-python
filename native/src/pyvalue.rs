@@ -92,11 +92,20 @@ fn leaf_size(v: &Value) -> Size {
         },
         _ => 0,
     };
-    Size { nodes: 1, bytes }
+    let tag = match v {
+        Value::Tagged(t) => t.tag.to_string().len(),
+        _ => 0,
+    };
+    Size {
+        nodes: 1,
+        bytes: bytes.saturating_add(tag),
+    }
 }
 
 enum Step<'py> {
     Leaf(Value),
+    /// A number no machine word or double holds, and the length of its text.
+    Long(Value, usize),
     Open(Frame<'py>, Option<Bound<'py, PyAny>>),
 }
 
@@ -181,6 +190,19 @@ pub fn int_text(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     Ok(text)
 }
 
+const VIEW_FROM_TO_PYTHON: &str = "to_python() gave a view of a document, not plain data";
+
+fn is_scalar(obj: &Bound<'_, PyAny>) -> bool {
+    obj.is_none()
+        || obj.is_instance_of::<PyInt>()
+        || obj.is_instance_of::<PyFloat>()
+        || obj.is_instance_of::<PyString>()
+        || obj.is_instance_of::<PyBool>()
+        || obj.is_instance_of::<PyBytes>()
+        || obj.is_instance_of::<PyByteArray>()
+        || obj.is_instance_of::<pyo3::types::PyMemoryView>()
+}
+
 /// A scalar, or the frame to build a collection with.
 fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<Step<'py>, Fail> {
     if obj.is_none() {
@@ -226,14 +248,19 @@ fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<
                 format!("an integer of more than {digits} digits cannot be written"),
             ));
         }
-        return Ok(Step::Leaf(big_int(&text)?));
+        // Its length is estimated from its bits, as for a number in a load.
+        // In integers, as the other backend works it out: the float product rounds differently
+        // for some lengths.
+        let length = (u128::from(bits) * 30103 / 100_000) as usize + 1;
+        return Ok(Step::Long(big_int(&text)?, length));
     }
     if let Ok(f) = obj.cast::<PyFloat>() {
         if !obj.is_exact_instance_of::<PyFloat>()
             && let Some(text) = classes::wide_text(obj)?
         {
             return match oneyaml::from_str::<Value>(&text) {
-                Ok(v) => Ok(Step::Leaf(v)),
+                // It is written with all its text, and charged for it.
+                Ok(v) => Ok(Step::Long(v, text.len())),
                 Err(_) => Err(yaml_fail(
                     "other",
                     "a WideFloat that does not hold a number",
@@ -252,6 +279,26 @@ fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<
         };
     }
     let id = obj.as_ptr() as usize;
+    // A view of a document is read as a whole, so that what its aliases bring in is counted
+    // together, not item by item. It keeps its own identity, by which a view met again is known.
+    let read;
+    let obj = if obj.is_instance(classes::view(py)?)? {
+        read = obj.call_method0("to_python")?;
+        // `to_python` may be the caller's own. A view from it would have to be read again, and
+        // so on without end.
+        if read.is_instance(classes::view(py)?)? {
+            return Err(PyTypeError::new_err(VIEW_FROM_TO_PYTHON).into());
+        }
+        // A document may hold a scalar, which is read as any other. It is no view, so this goes
+        // one level down at most. A collection keeps the view's identity, not that of an object
+        // that may be gone as soon as it is read.
+        if is_scalar(&read) {
+            return step(py, &read, digits);
+        }
+        &read
+    } else {
+        obj
+    };
     if let Ok(l) = obj.cast::<PyList>() {
         let items: Vec<_> = l.iter().collect();
         return Ok(open_seq(items, id));
@@ -278,11 +325,12 @@ fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<
     if obj.is_instance(classes::tagged(py)?)? {
         let (tag, value) = classes::tagged_parts(obj)?;
         let tag: String = tag.extract()?;
+        let bytes = tag.len();
         return Ok(Step::Open(
             Frame::Tagged {
                 tag,
                 id,
-                size: Size { nodes: 1, bytes: 0 },
+                size: Size { nodes: 1, bytes },
                 free: false,
             },
             Some(value),
@@ -296,7 +344,7 @@ fn step<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, digits: usize) -> Result<
         let v = buf.to_vec(py)?;
         return Ok(Step::Leaf(binary(&v)));
     }
-    // Any other mapping or sequence (a view of another document, say) reads as plain data.
+    // Any other mapping or sequence reads as plain data.
     let abc = py.import("collections.abc")?;
     if obj.is_instance(&abc.getattr("Mapping")?)? {
         let v = collect(obj.call_method0("items")?.try_iter()?, |e| pair(e))?;
@@ -413,6 +461,13 @@ pub fn to_value<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, lim: &Lim) -> Res
                     }
                     done = Some(v);
                 }
+                Step::Long(v, bytes) => {
+                    done_size = Size { nodes: 1, bytes };
+                    if !in_free {
+                        own.add(done_size);
+                    }
+                    done = Some(v);
+                }
                 Step::Open(mut frame, first) => {
                     // Keep the container alive for the whole conversion: a freed one's address
                     // could be handed to a new container, which would look like a cycle.
@@ -437,6 +492,9 @@ pub fn to_value<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>, lim: &Lim) -> Res
                     let free = in_free || again.is_some();
                     if !free {
                         own.nodes = own.nodes.saturating_add(1);
+                        if let Frame::Tagged { size, .. } = &frame {
+                            own.bytes = own.bytes.saturating_add(size.bytes);
+                        }
                     }
                     frame.set_free(free);
                     stack.push(frame);

@@ -19,14 +19,16 @@ from __future__ import annotations
 
 import re
 import struct
+from bisect import bisect_right
 from itertools import islice
 from typing import Any
 
 from .._errors import YAMLError, make_error
 from .._hashes import FREE, MESSAGE, colliding_key, tagged_collides
-from .._limits import _NONE, Limits
+from .._limits import _NONE, Limits, shared_budget_message
 from .._types import FrozenMapping, Tagged, WideFloat, freeze
 from ._construct import parse as read
+from ._cost import node_cost, scalar_cost, text_bytes
 from ._decode import detect
 from ._parser import (
     ALIAS,
@@ -37,9 +39,12 @@ from ._parser import (
     SCALAR,
     SEQ_END,
     SEQ_START,
+    TAG_LIMIT_MESSAGE,
+    TagBudget,
     empty_key_offset,
     linecol,
     parse_events,
+    tag_handle,
 )
 from ._resolve import (
     _WRONG_FOR_COLLECTION,
@@ -66,8 +71,8 @@ class Doc:
     """The rows of one document and the text of its region of the stream."""
 
     __slots__ = (
-        "amap", "anc", "bounds", "collisions", "en", "exp", "kind", "ps", "st", "sty", "sz", "tag",
-        "text", "val", "memo",
+        "amap", "anc", "bounds", "collisions", "costs", "en", "exp", "kind", "memo", "ps", "st",
+        "sty", "sz", "tag", "text", "val",
     )  # fmt: skip
 
     def __init__(self, text: str) -> None:
@@ -91,6 +96,9 @@ class Doc:
         self.memo: dict | None = None
         self.bounds: Any = None  # the limits of the edit that is running (see ``_bounds``)
         self.collisions: int | None = None  # ``Limits.key_collisions`` of the stream
+        # What a use of each ``%TAG`` handle is charged. The handle of a node's tag is read
+        # from the text, so it holds however the rows have been edited.
+        self.costs: dict[str, int] | None = None
 
 
 def _err(text: str, off: int, message: str, category: str = "syntax") -> YAMLError:
@@ -334,7 +342,7 @@ class Parsed:
 
 def parse_stream(data: Any, limits: Any) -> Parsed:
     """Decode and parse ``data`` into a lossless stream (raises ``YAMLError``)."""
-    depth, _nf, _nfl, _bf, _bfl, input_size, scalar_size, documents, _digits = limits._native
+    depth, _nf, _nfl, bf, bfl, input_size, scalar_size, documents, _digits = limits._native
     bom = b""
     if isinstance(data, str):
         codec = "utf-8"
@@ -363,8 +371,9 @@ def parse_stream(data: Any, limits: Any) -> Parsed:
             ) from None
     else:
         raise TypeError(f"YAML input must be bytes or str, not {type(data).__name__}")
+    tags = TagBudget(bf, bfl)
     try:
-        events = parse_events(text, 1 << 62 if depth >= _NONE else depth)
+        events = parse_events(text, 1 << 62 if depth >= _NONE else depth, tags)
     except YAMLError:
         _repeated_key_first(data, limits)
         raise
@@ -389,6 +398,9 @@ def parse_stream(data: Any, limits: Any) -> Parsed:
                         text, e[1], f"the stream has more than {documents} documents", "limit"
                     )
     docs, tail = build(text, events)
+    if tags.costs:
+        for doc, sizes in zip(docs, tags.documents, strict=True):
+            doc.costs = sizes or None
     if limits.key_collisions is not None:
         for doc in docs:
             doc.collisions = limits.key_collisions
@@ -677,7 +689,7 @@ def key_value(
         v = scalar_value(doc, row, cap, wide)
         return WideFloat(v, doc.val[row]) if wide else v
     if K_ALIAS in doc.kind[row : row + doc.sz[row]]:
-        v = value_of(doc, row, limits or _DEFAULT_LIMITS, charged, exact_scalar)
+        v = value_of(doc, row, limits or _DEFAULT_LIMITS, charged=charged, read=exact_scalar)
     else:
         v = _walk(doc, row, cap, {}, {}, None, None, exact_scalar)
     # The same bound as a load: a key nested deeper could not be compared or hashed safely.
@@ -888,8 +900,26 @@ class _Fail(Exception):
         self.offset = offset
 
 
-def _utf8_len(v: str) -> int:
-    return len(v) if v.isascii() else len(v.encode("utf-8", "surrogatepass"))
+def _tag_cost(doc: Doc, r: int) -> int:
+    """What reading the tag of row ``r`` is charged, for a document that declares handles: the
+    tag as written out."""
+    tag = doc.tag[r]
+    if tag is None or tag == "!" or doc.kind[r] == K_ALIAS:
+        return 0
+    name = tag_handle(doc.text, doc.ps[r])
+    return text_bytes(tag) if name and name in doc.costs else 0
+
+
+def row_cost(doc: Doc, r: int) -> int:
+    """What a copy of row ``r`` costs, apart from the rows below it (none for an alias)."""
+    k = doc.kind[r]
+    if k == K_ALIAS:
+        return 0
+    tag, anchor = doc.tag[r], doc.anc[r]
+    size = scalar_cost(doc.val[r], tag, doc.sty[r]) if k == K_SCALAR else 0  # type: ignore[arg-type]
+    if tag is None and anchor is None:
+        return size
+    return size + node_cost(None, tag, doc.text, doc.ps[r], anchor)
 
 
 def expansion(doc: Doc) -> tuple[list[int], list[int]]:
@@ -903,12 +933,18 @@ def expansion(doc: Doc) -> tuple[list[int], list[int]]:
     nodes = [1] * n
     size = [0] * n
     am = alias_map(doc) if K_ALIAS in kind else {}
-    st = doc.st
-    en = doc.en
     sz = doc.sz
-    for r in range(n):
-        if kind[r] == K_SCALAR:
-            size[r] = en[r] - st[r]
+    val, sty = doc.val, doc.sty
+    for r, (k, tag, anchor) in enumerate(zip(kind, doc.tag, doc.anc, strict=True)):
+        if tag is None and anchor is None:
+            # Most rows cost nothing, and are told apart without a call: a collection, and
+            # a short plain integer.
+            if k != K_SCALAR:
+                continue
+            v = val[r]
+            if sty[r] == ":" and len(v) <= 18 and v[:1] in NUMBER_START and v.isdigit():
+                continue
+        size[r] = row_cost(doc, r)
     # An alias weighs what its target weighs, and a target comes before its aliases, so one
     # forward pass with an explicit stack finishes every subtree in time.
     stack: list[int] = []
@@ -939,6 +975,7 @@ def expansion(doc: Doc) -> tuple[list[int], list[int]]:
         else:
             stack.append(r)
             ends.append(r + sz[r])
+            totals_b[r] = size[r]  # its own tag
     while stack:
         ends.pop()
         c = stack.pop()
@@ -956,28 +993,49 @@ def value_of(
     doc: Doc,
     row: int,
     limits: Any,
+    tally: list[int] | None = None,
     charged: list[int] | None = None,
     read: Any = scalar_value,
 ) -> Any:
     """The plain data a node stands for; an alias to a collection shares the object it names.
 
     Each alias is charged to the alias budgets for what a copy of it would hold, before anything
-    is built. The walk keeps its own stack, so nesting never becomes recursion."""
+    is built. The walk keeps its own stack, so nesting never becomes recursion.
+
+    A call that reads every document passes ``tally``, the same list each time, to hold them all
+    to one budget as well: ``[own nodes, copied nodes, copied bytes, bytes read]``."""
     _depth, nf, nfl, bf, bfl, _isz, _ssz, _docs, digits = limits._native
     cap = None if digits >= _NONE else digits
     kind = doc.kind
     try:
         if kind[row] == K_ALIAS:
             row = alias_map(doc)[row]
+        if tally is not None:
+            tally[0] += len(kind)
+            tally[3] += text_bytes(doc.text)
         memo = _memo(doc)
         aliased = memo.get(None)
         if aliased is None:
             aliased = memo[None] = K_ALIAS in kind
-        if not aliased:
+        if not aliased and not doc.costs:
             return _walk(doc, row, cap, {}, {}, None, None, read)
         am = alias_map(doc)
         nodes, size = expansion(doc)
-        budget = (max(nf * len(kind), nfl), max(bf * len(doc.text), bfl), nodes, size)
+        length = memo.get("length")  # encoded once, however many items are read one by one
+        if length is None:
+            length = memo["length"] = text_bytes(doc.text)
+        own = (max(nf * len(kind), nfl), max(bf * length, bfl))
+        # what may be charged (nodes, bytes), what a copy of each row holds, and what the
+        # document alone allows, which says which budget a refusal is for
+        budget = (*own, nodes, size, *own)
+        if tally is not None:  # what the stream still has room for, if that is less
+            budget = (
+                min(own[0], max(nf * tally[0], nfl) - tally[1]),
+                min(own[1], max(bf * tally[3], bfl) - tally[2]),
+                nodes,
+                size,
+                *own,
+            )
         # the collections an alias outside the walked range names are built first, in document
         # order (a target comes before its aliases)
         built: dict[int, Any] = {}
@@ -985,31 +1043,94 @@ def value_of(
         need: set[int] = set()
         todo = [row]
         seen = {row}
+        # Scalars outside the range: their tags are built, and charged, once when first met.
+        scalars: set[int] = set()
         while todo:
             top = todo.pop()
             for r in range(top, top + doc.sz[top]):
                 if kind[r] == K_ALIAS:
                     t = am[r]
-                    if kind[t] != K_SCALAR and t not in seen and not row <= t < end:
+                    if kind[t] == K_SCALAR:
+                        if doc.costs and not row <= t < end:
+                            scalars.add(t)
+                    elif t not in seen and not row <= t < end:
                         seen.add(t)
                         need.add(t)
                         todo.append(t)
         if charged is None:
             charged = [0, 0]
+        if scalars:
+            scalars = _outside(doc, scalars, need)
+        budget = (*budget, scalars)
         for t in sorted(need):
             if t not in built:  # an earlier target held it: keep that one, so sharing holds
                 built[t] = _walk(doc, t, cap, built, am, budget, charged, read)
-        return _walk(doc, row, cap, built, am, budget, charged, read)
+        value = _walk(doc, row, cap, built, am, budget, charged, read)
+        if tally is not None:
+            tally[1] += charged[0]
+            tally[2] += charged[1]
+        return value
     except _Fail as exc:
         exc = _first_fault(doc, row, exc)
         line, col = linecol(doc.text, exc.offset)
         raise make_error(exc.message, exc.category, line, col, exc.offset) from None
 
 
+def values_of(doc: Doc, rows: list[int], limits: Any) -> list:
+    """The values of ``rows``, scalars or aliases of scalars, as one read: what their aliases
+    bring in again is charged together."""
+    _depth, nf, nfl, bf, bfl, _isz, _ssz, _docs, digits = limits._native
+    cap = None if digits >= _NONE else digits
+    kind = doc.kind
+    try:
+        am: dict[int, int] = {}
+        budget = None
+        if K_ALIAS in kind or doc.costs:
+            am = alias_map(doc)
+            nodes, size = expansion(doc)
+            own = (max(nf * len(kind), nfl), max(bf * text_bytes(doc.text), bfl))
+            outside = (
+                {am[r] for r in rows if kind[r] == K_ALIAS} - set(rows) if doc.costs else set()
+            )
+            budget = (*own, nodes, size, *own, outside)
+        charged = [0, 0]
+        return [_walk(doc, r, cap, {}, am, budget, charged) for r in rows]
+    except _Fail as exc:
+        line, col = linecol(doc.text, exc.offset)
+        raise make_error(exc.message, exc.category, line, col, exc.offset) from None
+
+
+def _outside(doc: Doc, rows: set[int], containers: set[int]) -> set[int]:
+    """The ``rows`` that lie in none of ``containers``: what is in one is charged when that is
+    walked."""
+    starts: list[int] = []
+    ends: list[int] = []
+    for c in sorted(containers):
+        if not ends or c >= ends[-1]:
+            starts.append(c)
+            ends.append(c + doc.sz[c])
+    out = set()
+    for r in rows:
+        i = bisect_right(starts, r) - 1
+        if i < 0 or r >= ends[i]:
+            out.add(r)
+    return out
+
+
+def _over_budget(charged: list[int], budget: tuple) -> str:
+    """Which budget an alias went past: the document's own first, then the stream's."""
+    if charged[0] > budget[4]:
+        return "alias expansion exceeds the node limit"
+    if charged[1] > budget[5]:
+        return "alias expansion exceeds the byte limit"
+    return shared_budget_message("alias_nodes" if charged[0] > budget[0] else "alias_bytes")
+
+
 def _walk(doc, root, cap, built, am, budget, charged=None, read=scalar_value):  # noqa: C901
     kind = doc.kind
     sz = doc.sz
     tags = doc.tag
+    costs = doc.costs if budget is not None else None
     if charged is None:
         charged = [0, 0]
     stack: list[list] = []  # [row, end, is_map, items]
@@ -1039,17 +1160,30 @@ def _walk(doc, root, cap, built, am, budget, charged=None, read=scalar_value):  
         if r >= stop:
             break
         k = kind[r]
+        if costs and tags[r] is not None:
+            charged[1] += _tag_cost(doc, r)
+            if charged[1] > budget[1]:
+                message = TAG_LIMIT_MESSAGE
+                if charged[1] <= budget[5]:
+                    message = shared_budget_message("alias_bytes")
+                raise _Fail(message, "limit", doc.ps[r])
         if k == K_SCALAR:
             out.append(read(doc, r, cap, wide))
             r += 1
         elif k == K_ALIAS:
             t = am[r]
+            if costs and t in budget[6]:
+                budget[6].discard(t)
+                charged[1] += _tag_cost(doc, t)
+                if charged[1] > budget[1]:
+                    message = TAG_LIMIT_MESSAGE
+                    if charged[1] <= budget[5]:
+                        message = shared_budget_message("alias_bytes")
+                    raise _Fail(message, "limit", doc.ps[t])
             charged[0] += budget[2][t]
             charged[1] += budget[3][t]
-            if charged[0] > budget[0]:
-                raise _Fail("alias expansion exceeds the node limit", "limit", doc.st[r])
-            if charged[1] > budget[1]:
-                raise _Fail("alias expansion exceeds the byte limit", "limit", doc.st[r])
+            if charged[0] > budget[0] or charged[1] > budget[1]:
+                raise _Fail(_over_budget(charged, budget), "limit", doc.st[r])
             if kind[t] == K_SCALAR:
                 out.append(read(doc, t, cap, wide))
             else:

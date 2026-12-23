@@ -24,7 +24,8 @@ def test_limits_profiles():
     assert (u.depth, u.documents, u.input_size) == (1000, 10_000, 64 * 1024 * 1024)
     assert u.int_digits == 4300
     n = Limits.none()
-    assert all(getattr(n, f) is None for f in Limits._FIELDS)
+    assert all(getattr(n, f) is None for f in Limits._FIELDS if f != "alias_per_stream")
+    assert n.alias_per_stream is False
     assert n != Limits()
 
 

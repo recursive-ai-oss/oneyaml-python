@@ -16,11 +16,12 @@ use oneyaml_syntax::event::{
     CollectionStyle, Event, EventKind, ScalarStyle, Sourced, TagForm, TagKey,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::errors::{Fail, to_pyerr};
 use crate::input::with_text;
 use crate::limits::Lim;
+use crate::tagcost::TagMeter;
 
 pub const STREAM_START: u8 = 0;
 pub const STREAM_END: u8 = 1;
@@ -101,6 +102,10 @@ pub struct Maker<'py, 's> {
     styles: [Bound<'py, PyString>; 5],
     /// Collections open now: a block scalar at the top level may start in column 0.
     depth: usize,
+    /// Every event is counted here before its tag is resolved, unless the caller counts.
+    pub meter: Option<(TagMeter<'s>, Lim)>,
+    /// Where to note what each tag string was charged, by identity.
+    pub costs: Option<Bound<'py, PyDict>>,
 }
 
 impl<'py, 's> Maker<'py, 's> {
@@ -112,6 +117,8 @@ impl<'py, 's> Maker<'py, 's> {
             tags: HashMap::new(),
             styles: [":", "'", "\"", "|", ">"].map(|s| PyString::new(py, s)),
             depth: 0,
+            meter: None,
+            costs: None,
         }
     }
 
@@ -216,6 +223,17 @@ impl<'py, 's> Maker<'py, 's> {
         &mut self,
         ev: &Sourced<'s, Event<'s>>,
     ) -> Result<Option<Bound<'py, PyAny>>, Fail> {
+        let charge = match &mut self.meter {
+            Some((meter, lim)) => meter
+                .event(ev, lim)
+                .map_err(|f| Fail::new(f.category, f.message, f.at))?,
+            None => None,
+        };
+        if let (Some(c), Some(costs)) = (charge.filter(|c| c.len > 0), self.costs.clone())
+            && let Some(tag) = self.tag(ev)?
+        {
+            costs.set_item(tag.as_ptr() as usize, (c.len, &tag))?;
+        }
         let py = self.py;
         let span = ev.span();
         let t = match ev.kind() {
@@ -296,11 +314,14 @@ pub fn events<'py>(
     py: Python<'py>,
     data: &Bound<'py, PyAny>,
     limits: &Bound<'py, PyAny>,
+    costs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let lim = Lim::from_py(limits)?;
     with_text(py, data, lim.input, |text| {
         let settings = lim.settings();
         let mut maker = Maker::new(py, text);
+        maker.meter = Some((TagMeter::default(), lim));
+        maker.costs = costs.clone();
         let out = PyList::empty(py);
         for (n, ev) in oneyaml_syntax::events_with(text, &settings).enumerate() {
             if n % SIGNAL_EVERY == SIGNAL_EVERY - 1 {

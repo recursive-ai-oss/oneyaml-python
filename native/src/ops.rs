@@ -10,6 +10,9 @@ use std::borrow::Cow;
 use oneyaml::Settings;
 use oneyaml_syntax::event::{Event, EventKind, ScalarStyle, Sourced, TagForm};
 
+use crate::limits::Lim;
+use crate::tagcost::{Charge, TagMeter};
+
 use crate::scalar::{self, Plain, Plain11};
 
 /// Ops handed over at a time.
@@ -77,6 +80,9 @@ pub enum Op<'s> {
     Bool(bool, usize),
     Int(i64, usize),
     Float(f64, usize),
+    /// A YAML 1.1 float that a double cannot hold, and the length of its text: it reads as the
+    /// infinity or zero it became, and is charged by what was written.
+    Wide(f64, usize, usize),
     Str(Cow<'s, str>, usize),
     /// An integer too long for `i64`: decimal text with its sign, or radix digits (base 16/8).
     Num(Cow<'s, str>, u32, usize),
@@ -90,6 +96,9 @@ pub enum Op<'s> {
         props: Option<Box<NodeProps<'s>>>,
     },
     Close,
+    /// A `%TAG` prefix that the node of the next op repeats: its length, and where the tag
+    /// starts and ends.
+    Charge(Charge),
     Alias(&'s str, usize),
     Fail(Box<Failure>),
 }
@@ -501,6 +510,27 @@ pub fn open_parts<'s>(map: bool, anchor: Option<&'s str>, tag: Tag<'s>, at: usiz
     Op::Open { map, at, props }
 }
 
+/// A YAML 1.1 scalar; a float a double cannot hold keeps the length of its text. Out of line,
+/// so that the Core schema's path through `translate` is not made larger by it.
+#[inline(never)]
+fn scalar_11<'s>(ev: &Sourced<'s, Event<'s>>, style: ScalarStyle, conv: Conv) -> Op<'s> {
+    let op = scalar_op::<false>(ev, style, conv);
+    if !at_range_edge(&op) {
+        return op;
+    }
+    let mark = |op: Op<'s>| match (op, ev.value()) {
+        (Op::Float(f, at), Some(text)) if is_out_of_range(f, &text) => Op::Wide(f, text.len(), at),
+        (op, _) => op,
+    };
+    match op {
+        Op::Prop(mut p, at) => {
+            p.inner = mark(p.inner);
+            Op::Prop(p, at)
+        }
+        op => mark(op),
+    }
+}
+
 /// What an event means for a load; None for events that carry nothing (white space, comments,
 /// directives, the stream's ends).
 pub fn translate<'s>(ev: &Sourced<'s, Event<'s>>, conv: Conv) -> Option<Op<'s>> {
@@ -514,7 +544,7 @@ pub fn translate<'s>(ev: &Sourced<'s, Event<'s>>, conv: Conv) -> Option<Op<'s>> 
                     op
                 }
             } else {
-                scalar_op::<false>(ev, *style, conv)
+                scalar_11(ev, *style, conv)
             }
         }
         EventKind::SequenceStart { .. } => {
@@ -551,8 +581,8 @@ pub fn translate<'s>(ev: &Sourced<'s, Event<'s>>, conv: Conv) -> Option<Op<'s>> 
 }
 
 /// Run the parser over `text`, handing its events over in batches. White space and comments
-/// are left out; everything a load reads is kept. `emit` returns false to say that nothing more
-/// is wanted. The stream ends after an error event.
+/// are left out; everything a load reads is kept, directives too (the tag count starts there).
+/// `emit` returns false to say that nothing more is wanted. The stream ends after an error event.
 pub fn pull<'s>(
     text: &'s str,
     settings: &Settings,
@@ -563,7 +593,6 @@ pub fn pull<'s>(
         match ev.kind() {
             EventKind::Trivia(_)
             | EventKind::Warning(_)
-            | EventKind::Directive(_)
             | EventKind::StreamStart
             | EventKind::StreamEnd => continue,
             _ => {}
@@ -583,9 +612,22 @@ pub fn pull<'s>(
 }
 
 /// The ops for a batch of events. The batch ends at the first failure.
-pub fn translate_batch<'s>(events: Vec<Sourced<'s, Event<'s>>>, conv: Conv) -> Vec<Op<'s>> {
+pub fn translate_batch<'s>(
+    events: Vec<Sourced<'s, Event<'s>>>,
+    conv: Conv,
+    meter: &mut TagMeter<'s>,
+    lim: &Lim,
+) -> Vec<Op<'s>> {
     let mut ops = Vec::with_capacity(events.len());
     for ev in &events {
+        match meter.event(ev, lim) {
+            Ok(None) => {}
+            Ok(Some(c)) => ops.push(Op::Charge(c)),
+            Err(f) => {
+                ops.push(Op::Fail(f));
+                break;
+            }
+        }
         let Some(op) = translate(ev, conv) else {
             continue;
         };

@@ -237,7 +237,7 @@ class Appends:
             hint = E._quotes(view, range(len(kind)), self.flow, False)
         at = self.at + self.length
         if self.flow:
-            item = W.flow_text(value, hint)
+            item = W.flow_text(value, hint, doc.bounds)
             if doc.bounds is not None:
                 doc.bounds.fits(item, "")
             new = self.sep + item

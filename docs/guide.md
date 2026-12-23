@@ -317,8 +317,8 @@ print(oneyaml.loads("a: [1, 2]\n", limits=strict))
 ```
 
 ```text
-Limits(depth=10000, alias_nodes=(10, 1000000), alias_bytes=(10, 67108864), input_size=None, scalar_size=None, documents=None, int_digits=4300, key_collisions=None)
-Limits(depth=1000, alias_nodes=(2, 100000), alias_bytes=(2, 8388608), input_size=67108864, scalar_size=16777216, documents=10000, int_digits=4300, key_collisions=128)
+Limits(depth=10000, alias_nodes=(10, 1000000), alias_bytes=(10, 67108864), input_size=None, scalar_size=None, documents=None, int_digits=4300, key_collisions=None, alias_per_stream=False)
+Limits(depth=1000, alias_nodes=(2, 100000), alias_bytes=(2, 8388608), input_size=67108864, scalar_size=16777216, documents=10000, int_digits=4300, key_collisions=128, alias_per_stream=True)
 {'a': [1, 2]}
 ```
 
@@ -326,17 +326,40 @@ Limits(depth=1000, alias_nodes=(2, 100000), alias_bytes=(2, 8388608), input_size
 |---|---|
 | `depth` | nesting of collections; an alias counts at the depth where it is used |
 | `alias_nodes` | nodes that aliases stand for in one document: a number, or `(factor, floor)` for the larger of `factor` × the document's nodes and `floor` |
-| `alias_bytes` | the same for bytes of scalar text |
+| `alias_bytes` | the same for bytes of text: scalar values, tags and anchor names; a tag written with a `%TAG` handle also counts, written out, each time it is read |
 | `input_size` | bytes of input, after decoding to UTF-8 |
 | `scalar_size` | bytes in one scalar |
 | `documents` | documents in a stream |
 | `int_digits` | decimal digits of an integer (CPython's own default) |
 | `key_collisions` | keys that collide in Python's hash table, off by default and 128 in `untrusted()`; see below |
+| `alias_per_stream` | whether the documents of one stream also share one `alias_nodes` and `alias_bytes` budget: off by default, on in `untrusted()` |
 
 `loads`, `loads_all`, `load`, `load_all` and `parse` take `limits=`. An alias shares its object
 with its anchor but is charged for what a copy would hold, so the alias budgets bound the data
-however it is shared. The compat modules never loosen these limits. [SECURITY.md](../SECURITY.md)
+however it is shared. Tags and anchor names count as well as values: a long `%TAG` prefix, or a
+long tag or name on a node that many aliases name, is text that a small file repeats. The compat modules never loosen these limits. [SECURITY.md](../SECURITY.md)
 says what the library promises and how to report a problem.
+
+The alias budgets are counted for each document. With `alias_per_stream=True`, which
+`Limits.untrusted()` sets, a call that returns a whole stream (`loads_all`, `load_all`, and
+`load_all` of `oneyaml.compat.ruamel`) also holds all its documents together to one budget of the
+same size. `parse` expands no alias; reading its `documents` one by one counts each on its own.
+
+On the default limits this leaves one thing exposed: a program that reads a stream of many
+documents and keeps them all can end up holding far more than the file's size, because each
+document has its own budget. If the input is not yours, use `Limits.untrusted()`, or turn the
+shared budget on:
+
+```python
+import oneyaml
+
+limits = oneyaml.Limits(alias_per_stream=True)
+print(oneyaml.loads_all("a: &x 1\nb: *x\n---\nc: &y 2\nd: *y\n", limits=limits))
+```
+
+```text
+[{'a': 1, 'b': 1}, {'c': 2, 'd': 2}]
+```
 
 Edits of a document are held to the limits it was parsed with. An edit whose result would nest
 deeper than `depth`, hold a scalar or tag over `scalar_size`, or grow the stream past `input_size`
@@ -395,6 +418,10 @@ A `Document` behaves as the root of its first document. Collections read from it
 `MappingView` (a `MutableMapping`) and `SequenceView` (a `MutableSequence`), and edits through
 them write into the text. Scalars read as plain Python values, and `to_python()` gives a view or
 the whole document as plain data, the same as `loads` would.
+
+Each read of a view is held to the alias budgets on its own; a slice is one read. A program that reads through many
+aliases itself, one item at a time, gets the text of the node they name once for each read, and
+no limit counts across the reads: check the size of what you keep if the input is not yours.
 
 ```python
 import oneyaml

@@ -2,6 +2,8 @@
 
 use crate::keyhash::reset;
 use oneyaml_syntax::event::{CollectionStyle, Event, EventKind, ScalarStyle, Sourced};
+
+use crate::tagcost::TagMeter;
 use std::collections::HashSet;
 
 use pyo3::prelude::*;
@@ -92,6 +94,7 @@ pub fn events_text<'py>(py: Python<'py>, data: &Bound<'py, PyAny>) -> PyResult<B
         // The engine's events do not check that an alias has an anchor; an alias to a name not
         // met earlier in its document is an error in the text, as in the other backend.
         let mut anchors: HashSet<&str> = HashSet::new();
+        let mut meter = TagMeter::default();
         for ev in oneyaml_syntax::events_with(text, &settings) {
             if matches!(ev.kind(), EventKind::Error(_)) {
                 return Err(to_pyerr(py, text, Fail::from_event(&ev), Some(lines)));
@@ -118,6 +121,10 @@ pub fn events_text<'py>(py: Python<'py>, data: &Bound<'py, PyAny>) -> PyResult<B
                     }
                 }
                 _ => {}
+            }
+            if let Err(f) = meter.event(&ev, &lim) {
+                let fail = Fail::new(f.category, f.message, f.at);
+                return Err(to_pyerr(py, text, fail, Some(lines)));
             }
             if let Some(l) = line(&ev) {
                 lines.push(l);

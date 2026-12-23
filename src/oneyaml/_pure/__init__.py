@@ -11,7 +11,7 @@ from ._decode import decode
 from ._emit import dump
 from ._events import render
 from ._handle import parse
-from ._parser import DEFAULT_MAX_DEPTH, parse_events
+from ._parser import DEFAULT_MAX_DEPTH, TagBudget, parse_events
 
 __all__ = [
     "BACKEND",
@@ -44,7 +44,8 @@ def events_text(data: bytes | str, max_depth: int = DEFAULT_MAX_DEPTH) -> list[s
     Raises ``YAMLError``; its ``events`` holds the lines produced before the error."""
     text = decode(data)
     try:
-        events = parse_events(text, max_depth)
+        # The default byte budget, as the native backend applies here.
+        events = parse_events(text, max_depth, TagBudget(10, 64 << 20))
     except YAMLError as exc:
         raw = exc.__dict__.pop("raw_events", None)
         exc._events = render(raw) if raw is not None else []

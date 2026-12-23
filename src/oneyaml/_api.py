@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from ._convert import FROZENDICT, convert
+from ._convert import FROZENDICT, convert, plain_of
 from ._errors import YAMLError
 from ._limits import Limits
 from ._protocols import SupportsRead, SupportsWrite
@@ -295,7 +295,7 @@ def _write_docs(
         # A document or a view stands for its current value.
         for o in objs:
             if isinstance(o, node):
-                objs = [x.to_python() if isinstance(x, node) else x for x in objs]
+                objs = [plain_of(x, node) if isinstance(x, node) else x for x in objs]
                 break
     write = _impl.dump
     hinted = copied = False

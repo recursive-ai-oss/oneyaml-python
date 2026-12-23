@@ -28,8 +28,17 @@ from typing import Any
 from .. import _api
 from .._errors import YAMLError as _BaseError
 from .._errors import make_error
-from .._limits import _NONE
-from .._pure._construct import _OPEN, _check_sizes, _map_last_wins, _map_merging, _utf8_len
+from .._limits import _NONE, shared_budget_message
+from .._pure._construct import (
+    _OPEN,
+    _SHARED,
+    _check_sizes,
+    _check_tag,
+    _map_last_wins,
+    _map_merging,
+    _utf8_len,
+)
+from .._pure._cost import node_cost
 from .._pure._decode import decode
 from .._pure._parser import (
     ALIAS,
@@ -40,6 +49,8 @@ from .._pure._parser import (
     SCALAR,
     SEQ_END,
     SEQ_START,
+    Extent,
+    TagBudget,
     linecol,
     parse_events,
 )
@@ -312,11 +323,13 @@ def compose_documents(
     past a limit; the caller turns them into PyYAML's."""
     depth, nf, nfloor, bf, bfloor, input_size, scalar_size, documents, _digits = limits._native
     native_events = getattr(_api._impl, "events", None)
+    costs: dict[int, tuple[int, str]] = {}
     if parsed is not None:
         text, events = parsed.text, parsed.events
+        costs = parsed.args[4]
     elif native_events is not None:
         # The native backend reads the events itself, limits included.
-        events = native_events(data, limits)
+        events = native_events(data, limits, costs)
         text = decode(data)
     else:
         binary = isinstance(data, (bytes, bytearray, memoryview))
@@ -325,7 +338,9 @@ def compose_documents(
         text = decode(data)
         if input_size < _NONE and not binary and _utf8_len(text) > input_size:
             raise make_error(f"the input is over the limit of {input_size} bytes", "limit")
-        events = parse_events(text, sys.maxsize if depth >= _NONE else depth)
+        budget = TagBudget(bf, bfloor)
+        costs = budget.costs
+        events = parse_events(text, sys.maxsize if depth >= _NONE else depth, budget)
         if scalar_size < _NONE or documents < _NONE:
             try:
                 _check_sizes(events, scalar_size, documents)
@@ -337,7 +352,9 @@ def compose_documents(
         # marks here.
         text = text.lstrip("\ufeff")
         if native_events is None or parsed is not None:
-            events = parse_events(text, sys.maxsize if depth >= _NONE else depth)
+            budget = TagBudget(bf, bfloor)
+            costs = budget.costs
+            events = parse_events(text, sys.maxsize if depth >= _NONE else depth, budget)
     source = _Source(text, name)
     try:
         return _compose(
@@ -347,6 +364,8 @@ def compose_documents(
             multi,
             None if depth >= _NONE else depth,
             (nf, nfloor, bf, bfloor),
+            costs,
+            limits.alias_per_stream,
         )
     except Fail as exc:
         raise _error_at(text, exc) from None
@@ -418,10 +437,12 @@ def _compose(  # noqa: C901
     multi: bool,
     depth: int | None,
     budget: tuple[int, int, int, int],
+    costs: dict[int, tuple[int, str]] | None = None,
+    shared: bool = False,
 ) -> list[_Doc]:
     nf, nfloor, bf, bfloor = budget
     text = source.text
-    ascii_text = text.isascii()
+    extent = Extent(text, 0)
     paths = bool(loader.yaml_path_resolvers)
     merges = loader._merges
     custom = type(loader).resolve is not BaseResolver.resolve
@@ -439,6 +460,9 @@ def _compose(  # noqa: C901
     root: Node | None = None
     doc_i = doc_start = closed = 0
     charged_nodes = charged_bytes = 0
+    # With ``shared`` the budgets hold for the stream too, as in the reader of plain values.
+    past_nodes = all_nodes = all_bytes = 0
+    stream = Extent(text, 0)
 
     for i, e in enumerate(events):
         k = e[0]
@@ -478,7 +502,13 @@ def _compose(  # noqa: C901
             )
             if paths:
                 loader.ascend_resolver()
-            size = len(v) if v.isascii() else len(v.encode("utf-8", "surrogatepass"))
+            size = node_cost(v, e[5], text, e[1], e[4])
+            if costs and (cost := costs.get(id(e[5]))):
+                charged_bytes += cost[0]
+                all_bytes += cost[0]
+                if all_bytes > bfloor:
+                    _check_tag(text, extent, charged_bytes, e[1], bf, bfloor)
+                    _check_tag(text, stream, all_bytes, e[1], bf, bfloor, _SHARED)
             measure = (1, size, 0)
             a = e[4]
             if a is not None:
@@ -496,7 +526,14 @@ def _compose(  # noqa: C901
             a = e[3]
             if a is not None:
                 anchors[a] = _OPEN
-            stack.append([node, node.value, is_map, 0, 0, 0, a, None])
+            own = node_cost(None, e[4], text, e[1], e[3])
+            if costs and (cost := costs.get(id(e[4]))):
+                charged_bytes += cost[0]
+                all_bytes += cost[0]
+                if all_bytes > bfloor:
+                    _check_tag(text, extent, charged_bytes, e[1], bf, bfloor)
+                    _check_tag(text, stream, all_bytes, e[1], bf, bfloor, _SHARED)
+            stack.append([node, node.value, is_map, 0, own, 0, a, None])
             continue
         elif k == MAP_END or k == SEQ_END:  # noqa: SIM109
             closed += 1
@@ -521,12 +558,17 @@ def _compose(  # noqa: C901
                 raise Fail(f"alias nests deeper than the limit of {depth}", "limit", e[1])
             charged_nodes += nodes
             charged_bytes += size
-            if charged_nodes > max(nf * (i - doc_i - closed), nfloor):
+            all_nodes += nodes
+            all_bytes += size
+            count = i - doc_i - closed
+            if charged_nodes > max(nf * count, nfloor):
                 raise Fail("alias expansion exceeds the node limit", "limit", e[1])
-            if charged_bytes > max(bf * (e[1] - doc_start), bfloor) and (
-                ascii_text or charged_bytes > max(bf * _utf8_len(text[doc_start : e[1]]), bfloor)
-            ):
+            if all_bytes > bfloor and extent.over(charged_bytes, e[1], bf, bfloor):
                 raise Fail("alias expansion exceeds the byte limit", "limit", e[1])
+            if all_nodes > max(nf * (past_nodes + count), nfloor):
+                raise Fail(shared_budget_message("alias_nodes"), "limit", e[1])
+            if all_bytes > bfloor and stream.over(all_bytes, e[1], bf, bfloor):
+                raise Fail(shared_budget_message("alias_bytes"), "limit", e[1])
             measure = (nodes, size, height)
         elif k == DOC_START:
             if docs and not multi:
@@ -538,6 +580,9 @@ def _compose(  # noqa: C901
             root = None
             doc_i, doc_start, closed = i, e[1], 0
             charged_nodes = charged_bytes = 0
+            extent = Extent(text, doc_start)
+            if not shared:
+                past_nodes = all_nodes = all_bytes = 0
             if paths:
                 loader.resolver_exact_paths = []
                 loader.resolver_prefix_paths = []
@@ -545,6 +590,7 @@ def _compose(  # noqa: C901
         elif k == DOC_END:
             doc.root = root
             docs.append(doc)
+            past_nodes += i - doc_i - closed - 1
             continue
         else:
             continue

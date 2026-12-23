@@ -13,15 +13,15 @@
 //! exactly that value, which keeps `1` and `"1"` apart.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use oneyaml::{
     ColumnUnit, Document, DocumentMut, EditError, LineIndex, MergePatch, NodeId, NodeKind, NodeMut,
-    NodeRef, NodeStyle, Patch, PatchErrorKind, PatchOp, Path, ScalarStyle, Stream, StyleRequest,
-    Value,
+    NodeRef, NodeStyle, Patch, PatchErrorKind, PatchOp, Path, ScalarStyle, Settings, Stream,
+    StyleRequest, Value,
 };
 use oneyaml_syntax::decode_strict;
 use pyo3::buffer::PyBuffer;
@@ -33,10 +33,11 @@ use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyString};
 use crate::classes;
 use crate::errors::{Fail, category_of, guarded, raise, to_pyerr};
 use crate::input::encoding_error;
-use crate::limits::Lim;
-use crate::ops::{self, Op, Tag};
+use crate::limits::{Lim, StreamSpent};
+use crate::ops::{self, Failure, Op, Tag};
 use crate::pyvalue;
 use crate::reader::{Builder, R};
+use crate::tagcost::{self, Charge, HandleCosts};
 
 /// How deep a collection used as a mapping key may nest (as in a load).
 const KEY_DEPTH: usize = 200;
@@ -604,9 +605,56 @@ struct Walk {
     /// Nodes in the document, once counted. Only an alias needs the figure (its budget is sized
     /// from it), so a walk without aliases never pays for the count.
     nodes: Option<usize>,
+    /// What a use of each `%TAG` handle of the document is charged.
+    tags: Option<Arc<HandleCosts>>,
+    document: usize,
+    /// Texts of tagged nodes that had to be put together, by where each starts. After an edit
+    /// inside a node its text is built from its parts; the nodes it holds are found in that
+    /// one copy, so that nesting does not cost depth times size.
+    texts: BTreeMap<usize, String>,
 }
 
 impl Walk {
+    /// What the tag of `n`, which has one, costs.
+    fn tag_charge(&mut self, n: NodeRef<'_>) -> Option<Charge> {
+        let costs = self
+            .tags
+            .as_ref()
+            .and_then(|t| t.get(self.document)?.as_ref());
+        let at = n.span().start;
+        let measure = |source: &str| {
+            let token = tagcost::tag_token(source)?;
+            let (handle, suffix) = tagcost::split_tag(token);
+            let prefix = match costs {
+                Some(c) if !suffix.is_empty() => c.get(handle).copied(),
+                _ => None,
+            };
+            let (written, cost) = tagcost::tag_cost(handle, suffix, prefix, token.len());
+            let len = if prefix.is_some() { written } else { 0 };
+            Some(Charge {
+                len,
+                cost,
+                at,
+                end: at,
+            })
+        };
+        let held = self.texts.range(..=at).next_back();
+        if let Some(source) = held.and_then(|(&from, t)| t.get(at - from..))
+            && !source.is_empty()
+        {
+            return measure(source);
+        }
+        match n.text() {
+            Cow::Borrowed(source) => measure(source),
+            Cow::Owned(source) => {
+                crate::hook::count_tag_text(source.len());
+                let charge = measure(&source);
+                self.texts.insert(at, source);
+                charge
+            }
+        }
+    }
+
     fn fresh(&mut self, id: NodeId) -> u32 {
         self.last += 1;
         self.scopes.insert(id, self.last);
@@ -731,6 +779,13 @@ fn feed<'py, 'd>(
         if let Some(scope) = scope {
             b.set_scope(scope);
         }
+        let mut tag = Some(tag_of(n));
+        if !matches!(tag, Some(Ok(Tag::None)))
+            && let Some(c) = w.tag_charge(n)
+        {
+            b.charge_tag(c)?;
+        }
+        let mut tag_of_node = || tag.take().unwrap_or_else(|| tag_of(n));
         match n.kind() {
             NodeKind::Scalar => {
                 let Some(sc) = n.as_scalar() else {
@@ -741,7 +796,7 @@ fn feed<'py, 'd>(
                     text.clone(),
                     sc.style() == ScalarStyle::Plain,
                     anchor,
-                    tag_of(n)?,
+                    tag_of_node()?,
                     at,
                     cap,
                 );
@@ -749,7 +804,7 @@ fn feed<'py, 'd>(
             }
             kind @ (NodeKind::Mapping | NodeKind::Sequence) => {
                 let map = kind == NodeKind::Mapping;
-                b.feed(ops::open_parts(map, anchor, tag_of(n)?, at))?;
+                b.feed(ops::open_parts(map, anchor, tag_of_node()?, at))?;
                 work.push(Work::Close);
                 // Children go on the stack last-first so they are read in document order; a
                 // mapping's children alternate key, value.
@@ -776,6 +831,35 @@ fn feed<'py, 'd>(
         }
     }
     Ok(())
+}
+
+/// Feed the builder a list of the items of the sequence `n` at `wanted`, so that one read pays
+/// for all of them. A collection hands out no text here: it is left `None` and its place noted.
+fn feed_items<'py, 'd>(
+    b: &mut Builder<'py, 'd>,
+    w: &mut Walk,
+    n: NodeRef<'d>,
+    (wanted, nested): (&[usize], &mut Vec<usize>),
+    cap: usize,
+    count: &dyn Fn() -> usize,
+) -> R<()> {
+    let at = n.span().start;
+    let Some(items) = n.resolved().as_sequence() else {
+        return Err(Fail::new("other", "sequence unavailable", at));
+    };
+    b.feed(ops::open_parts(false, None, Tag::None, at))?;
+    for (place, &i) in wanted.iter().enumerate() {
+        let Some(item) = items.get(i) else {
+            return Err(Fail::new("other", "item unavailable", at));
+        };
+        if kind_name(item) == "scalar" {
+            feed(b, w, item, cap, count)?;
+        } else {
+            nested.push(place);
+            b.feed(Op::Null(at))?;
+        }
+    }
+    b.feed(Op::Close)
 }
 
 /// Nodes in the document: the figure its alias budgets are sized from.
@@ -821,6 +905,9 @@ struct State {
     text_is_bytes: bool,
     /// Whether an edit has ever been tried: until then the syntax tree's source is the text.
     touched: bool,
+    /// What reading a tag written with a `%TAG` handle is charged, for the documents whose
+    /// aliases share the budget with it.
+    tags: Arc<HandleCosts>,
 }
 
 impl State {
@@ -851,6 +938,7 @@ struct Snapshot {
     edits: u64,
     /// The document's node count, when an earlier read had to work it out.
     nodes: Option<usize>,
+    tags: Arc<HandleCosts>,
 }
 
 /// The lock on a handle's state, which says who holds it for as long as it does.
@@ -943,6 +1031,18 @@ pub fn parse(
             true => std::str::from_utf8(&bytes).ok(),
             false => None,
         };
+        let tags = match py.detach(|| tag_costs(&bytes, text, &settings, &lim)) {
+            (tags, None) => tags,
+            (_, Some(f)) => {
+                let decoded = match text {
+                    Some(_) => None,
+                    None => decode_strict(&bytes).ok(),
+                };
+                let shown = text.or(decoded.as_ref().map(|d| d.text())).unwrap_or("");
+                let fail = Fail::new(f.category, f.message, f.at);
+                return Err(to_pyerr(py, shown, fail, None));
+            }
+        };
         // The parse touches no Python object, so other threads may run meanwhile.
         let parsed = py.detach(|| match text {
             Some(text) => Stream::parse_with(text, &settings),
@@ -971,6 +1071,7 @@ pub fn parse(
                         encoding,
                         text_is_bytes: encoding == "utf-8",
                         touched: false,
+                        tags: Arc::new(tags),
                     }),
                     lim,
                 })
@@ -987,6 +1088,33 @@ pub fn parse(
             }),
         }
     })
+}
+
+/// The `%TAG` tags of a stream, looked over before it is parsed. A stream with no such directive
+/// costs one search for `%`.
+fn tag_costs(
+    bytes: &[u8],
+    text: Option<&str>,
+    settings: &Settings,
+    lim: &Lim,
+) -> (HandleCosts, Option<Box<Failure>>) {
+    // Text that is UTF-8 as it stands is looked at before anything is decoded.
+    let decoded;
+    let text = match text {
+        Some(text) if tagcost::may_declare(bytes) => text,
+        None if tagcost::find_byte(bytes, b'%').is_some()
+            && (detect_encoding(bytes) != "utf-8" || tagcost::may_declare(bytes)) =>
+        {
+            let Ok(d) = decode_strict(bytes) else {
+                return (HandleCosts::new(), None);
+            };
+            decoded = d;
+            decoded.text()
+        }
+        _ => return (HandleCosts::new(), None),
+    };
+    crate::hook::await_a_thread();
+    tagcost::scan(text, settings, lim)
 }
 
 /// The encoding of a stream from its first bytes (YAML 1.2.2 section 5.2).
@@ -1084,11 +1212,8 @@ impl Handle {
             doc,
             edits: st.edits,
             nodes: st.nodes.get(&d).copied(),
+            tags: st.tags.clone(),
         })
-    }
-
-    fn snapshot(&self, py: Python<'_>, d: usize) -> PyResult<Snapshot> {
-        Self::snapshot_of(&*self.lock(py)?, d)
     }
 
     /// A snapshot with the line index of the same moment, built if this is the first position
@@ -1110,6 +1235,11 @@ impl Handle {
         Ok((snap, lines))
     }
 
+    fn snapshot_for_read(&self, py: Python<'_>, d: usize) -> PyResult<Snapshot> {
+        let st = self.lock(py)?;
+        Self::snapshot_of(&st, d)
+    }
+
     /// Keep a node count a read had to work out, unless the document was edited meanwhile.
     fn remember(&self, py: Python<'_>, d: usize, snap: &Snapshot, counted: Option<usize>) {
         if snap.nodes.is_none()
@@ -1128,12 +1258,14 @@ impl Handle {
         d: usize,
         toks: &[Tok],
         whole: bool,
+        tally: Option<&Bound<'py, PyList>>,
+        items: Option<(&[usize], &mut Vec<usize>)>,
     ) -> PyResult<(&'static str, Option<Bound<'py, PyAny>>)> {
-        let snap = self.snapshot(py, d)?;
+        let snap = self.snapshot_for_read(py, d)?;
         let doc = &snap.doc;
         let n = walk(doc, toks, true).map_err(|m| m.into_err(py))?;
         let kind = kind_name(n);
-        if !whole && kind != "scalar" {
+        if !whole && items.is_none() && kind != "scalar" {
             return Ok((kind, None));
         }
         let span = doc.span();
@@ -1146,9 +1278,33 @@ impl Handle {
         );
         let mut w = Walk {
             nodes: snap.nodes,
+            tags: Some(snap.tags.clone()),
+            document: d,
             ..Walk::default()
         };
-        let r = feed(&mut b, &mut w, n, self.lim.digits, &|| count_nodes(doc));
+        // A call that reads every document holds them all to one budget: the list carries
+        // what the earlier ones had, as `[own nodes, copied nodes, copied bytes, ...]`.
+        if let Some(t) = tally {
+            b.carry(StreamSpent {
+                past_nodes: t.get_item(0)?.extract()?,
+                nodes: t.get_item(1)?.extract()?,
+                bytes: t.get_item(2)?.extract()?,
+            });
+        }
+        let count = || count_nodes(doc);
+        let r = match items {
+            None => feed(&mut b, &mut w, n, self.lim.digits, &count),
+            Some((wanted, nested)) => {
+                feed_items(&mut b, &mut w, n, (wanted, nested), self.lim.digits, &count)
+            }
+        };
+        if let Some(t) = tally {
+            let spent = b.spent();
+            let own = w.nodes.unwrap_or_else(|| count_nodes(doc));
+            t.set_item(0, spent.past_nodes.saturating_add(own))?;
+            t.set_item(1, spent.nodes)?;
+            t.set_item(2, spent.bytes)?;
+        }
         let root = b.take_root();
         drop(b);
         self.remember(py, d, &snap, w.nodes);
@@ -1339,15 +1495,17 @@ impl Handle {
     }
 
     /// The node as plain Python data, as `loads` reads it.
+    #[pyo3(signature = (d, path, tally = None))]
     fn value<'py>(
         &self,
         py: Python<'py>,
         d: usize,
         path: &Bound<'py, PyAny>,
+        tally: Option<&Bound<'py, PyList>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         guarded(py, || {
             let toks = tokens(path)?;
-            let (_, value) = self.value_at(py, d, &toks, true)?;
+            let (_, value) = self.value_at(py, d, &toks, true, tally, None)?;
             Ok(value.unwrap_or_else(|| py.None().into_bound(py)))
         })
     }
@@ -1360,7 +1518,27 @@ impl Handle {
         d: usize,
         path: &Bound<'py, PyAny>,
     ) -> PyResult<(&'static str, Option<Bound<'py, PyAny>>)> {
-        guarded(py, || self.value_at(py, d, &tokens(path)?, false))
+        guarded(py, || {
+            self.value_at(py, d, &tokens(path)?, false, None, None)
+        })
+    }
+
+    /// The items of a sequence at `indices`, read as one: `(values, collections)`, where
+    /// `collections` lists the places in `values` that hold a collection, left `None`.
+    fn items<'py>(
+        &self,
+        py: Python<'py>,
+        d: usize,
+        path: &Bound<'py, PyAny>,
+        indices: Vec<usize>,
+    ) -> PyResult<(Option<Bound<'py, PyAny>>, Vec<usize>)> {
+        guarded(py, || {
+            let toks = tokens(path)?;
+            let mut nested = Vec::new();
+            let items = Some((&indices[..], &mut nested));
+            let (_, values) = self.value_at(py, d, &toks, false, None, items)?;
+            Ok((values, nested))
+        })
     }
 
     /// Items of a sequence, entries of a mapping.
@@ -1390,7 +1568,7 @@ impl Handle {
     ) -> PyResult<Bound<'py, PyList>> {
         guarded(py, || {
             let toks = tokens(path)?;
-            let snap = self.snapshot(py, d)?;
+            let snap = self.snapshot_for_read(py, d)?;
             let doc = &snap.doc;
             let n = walk(doc, &toks, true)
                 .map_err(|m| m.into_err(py))?
@@ -1410,6 +1588,8 @@ impl Handle {
             b.keep_wide();
             let mut w = Walk {
                 nodes: snap.nodes,
+                tags: Some(snap.tags.clone()),
+                document: d,
                 ..Walk::default()
             };
             let count = || count_nodes(doc);
@@ -1616,7 +1796,7 @@ impl Handle {
                 ));
             };
             let parsed = oneyaml::Pointer::parse(text).map_err(|e| patch_pyerr(py, &e))?;
-            let snap = self.snapshot(py, d)?;
+            let snap = self.snapshot_for_read(py, d)?;
             let doc = &snap.doc;
             let engine = doc.get_pointer_tokens(&parsed).map(|_| ());
             let found = path_of(doc, parsed.tokens());
@@ -1643,6 +1823,8 @@ impl Handle {
                     b.keep_wide();
                     let mut w = Walk {
                         nodes: snap.nodes,
+                        tags: Some(snap.tags.clone()),
+                        document: d,
                         ..Walk::default()
                     };
                     let count = || count_nodes(doc);
@@ -1842,7 +2024,18 @@ impl Handle {
         guarded(py, || {
             let bytes = data.as_bytes().to_vec();
             let settings = self.lim.settings();
-            let stream = py.detach(|| Stream::from_slice_with(&bytes, &settings));
+            // What an edit wrote is not refused here: every cost is recorded, and a read that
+            // does not fit is refused, for as long as the document does not fit.
+            let recording = Lim {
+                bytes_floor: usize::MAX,
+                ..self.lim
+            };
+            let (stream, tags) = py.detach(|| {
+                (
+                    Stream::from_slice_with(&bytes, &settings),
+                    Arc::new(tag_costs(&bytes, None, &settings, &recording).0),
+                )
+            });
             self.locked(py, |st| {
                 if st.edits != edits {
                     return Ok(false);
@@ -1852,6 +2045,7 @@ impl Handle {
                 // worked out from the old text for the new one's.
                 touch(st);
                 st.stream = stream;
+                st.tags = tags;
                 st.touched = false;
                 changed(st, structural);
                 Ok(true)

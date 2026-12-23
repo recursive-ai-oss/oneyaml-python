@@ -24,6 +24,7 @@ mod pyevents;
 mod pyvalue;
 mod reader;
 mod scalar;
+mod tagcost;
 mod writer;
 
 use errors::guarded;
@@ -158,8 +159,9 @@ fn py_events<'py>(
     py: Python<'py>,
     data: &Bound<'py, PyAny>,
     limits: &Bound<'py, PyAny>,
+    costs: Option<Bound<'py, pyo3::types::PyDict>>,
 ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
-    guarded(py, || pyevents::events(py, data, limits))
+    guarded(py, || pyevents::events(py, data, limits, costs))
 }
 
 /// A YAML 1.1 load in which registered constructors build some nodes: `(value,)`, or None when
@@ -187,6 +189,21 @@ fn _panic_probe(py: Python<'_>) -> PyResult<()> {
     guarded(py, || -> PyResult<()> {
         panic!("deliberate panic from _panic_probe");
     })
+}
+
+#[pyfunction]
+fn _test_hook_is(what: u8) -> bool {
+    hook::is(what)
+}
+
+#[pyfunction]
+fn _test_prefixes_read() -> usize {
+    hook::prefixes_read()
+}
+
+#[pyfunction]
+fn _test_tag_text() -> usize {
+    hook::tag_text()
 }
 
 /// Set one of the test switches (see `hook`); 0 turns them all off.
@@ -217,5 +234,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_parse_only, m)?)?;
     m.add_function(wrap_pyfunction!(_panic_probe, m)?)?;
     m.add_function(wrap_pyfunction!(_test_hook, m)?)?;
+    m.add_function(wrap_pyfunction!(_test_hook_is, m)?)?;
+    m.add_function(wrap_pyfunction!(_test_tag_text, m)?)?;
+    m.add_function(wrap_pyfunction!(_test_prefixes_read, m)?)?;
     Ok(())
 }

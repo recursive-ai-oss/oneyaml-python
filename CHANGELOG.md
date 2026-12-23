@@ -11,6 +11,17 @@ The first release.
 
 ### Added
 
+- `Limits.alias_per_stream` makes all documents of one stream share the alias budgets; it is on
+  in `Limits.untrusted()` and off by default
+  ([limits](docs/guide.md#limits-and-untrusted-input)).
+- `Limits.alias_bytes` limits the text a small file can repeat. It counts what each alias brings
+  in again (values, tags and anchor names, including everything inside a collection), what an edit
+  or patch copies, and every tag written with a `%TAG` handle, at its full length, each time it
+  is read. By default the limit is 10 times the size of the document or 64 MiB, whichever is
+  larger (2 times or 8 MiB in `Limits.untrusted()`), and going past it raises `LimitError`. To
+  raise it for input you trust, pass
+  `limits=oneyaml.Limits().replace(alias_bytes=(10, 256 * 1024 * 1024))`
+  ([limits](docs/guide.md#limits-and-untrusted-input)).
 - `loads`, `load`, `loads_all` and `load_all` read YAML 1.2 into plain Python data by the Core
   schema; `dumps`, `dump`, `dumps_all` and `dump_all` write it, quoting every string that a
   YAML 1.2 or YAML 1.1 reader would read as something else ([guide](docs/guide.md)).

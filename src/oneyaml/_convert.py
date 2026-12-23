@@ -19,6 +19,7 @@ from ._types import FrozenMapping, Tagged, frozen_entries, tagged_parts
 
 # The same depth the writers refuse.
 MAX_DEPTH = 10_000
+VIEW_FROM_TO_PYTHON = "to_python() gave a view of a document, not plain data"
 
 # Python 3.15 and later have a built-in immutable mapping.
 FROZENDICT: Any = getattr(builtins, "frozendict", None)
@@ -36,6 +37,17 @@ def _key(k: Any) -> Any:
     if isinstance(k, tuple):
         return tuple(_key(x) for x in k)
     return k
+
+
+def plain_of(view: Any, node_type: Any) -> Any:
+    """What ``view.to_python()`` gives. The method may be the caller's own, and a view from it,
+    bare or in a style wrapper, would have to be read again, and so on without end (neither goes
+    a level deeper, so no depth limit would stop it). That is refused."""
+    value = view.to_python()
+    inner = getattr(value, "value", value) if isinstance(value, Wrapper) else value
+    if isinstance(inner, node_type):
+        raise TypeError(VIEW_FROM_TO_PYTHON)
+    return value
 
 
 def convert(obj: Any, default: Any, sort_keys: bool, node_type: Any = None) -> Any:  # noqa: C901
@@ -76,14 +88,7 @@ def convert(obj: Any, default: Any, sort_keys: bool, node_type: Any = None) -> A
             holder[slot] = value
             continue
         if node_type is not None and isinstance(value, node_type):
-            shown = value.to_python()
-            # An overridden to_python() may answer with a view again, bare or in a style
-            # wrapper. Neither goes a level deeper, so no depth limit would end that.
-            if isinstance(
-                getattr(shown, "value", shown) if isinstance(shown, Wrapper) else shown, node_type
-            ):
-                raise TypeError(f"{t.__name__}.to_python() returned a view, not plain data")
-            stack.append((shown, holder, slot, depth))
+            stack.append((plain_of(value, node_type), holder, slot, depth))
             continue
         if isinstance(value, _SCALARS):
             holder[slot] = value  # a subclass is written as the type it extends

@@ -291,8 +291,9 @@ class YAML:
             h = doc._core.h
             digits = lim.int_digits if lim.int_digits is not None else _NONE
             out = []
+            tally = [0, 0, 0, 0] if lim.alias_per_stream and h.count() > 1 else None
             for d in range(h.count()):
-                plain = _load.fix_scalars(h.value(d, []), h, d, digits, types=True)
+                plain = _load.fix_scalars(h.value(d, [], tally), h, d, digits, types=True)
                 out.append(_load.merge_keys(plain, lim.key_collisions))
             return out
         return list(_api._impl.load(raw, lim, True))
@@ -304,8 +305,9 @@ class YAML:
         fix = _load.might_need_fixups(raw)
         digits = lim.int_digits if lim.int_digits is not None else _NONE
         out = []
+        tally = [0, 0, 0, 0] if lim.alias_per_stream and h.count() > 1 else None
         for d in range(h.count()):
-            plain = h.value(d, [])
+            plain = h.value(d, [], tally)
             if fix:
                 plain = _load.fix_scalars(plain, h, d, digits)
             out.append(_load.bind(plain, src, d))

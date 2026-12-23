@@ -213,11 +213,46 @@ class Handle:
         doc, loc = self._find(d, path)
         return KIND_NAMES[doc.kind[T.follow(doc, loc.row)]]
 
+    def value(self, d: int, path: Any, tally: list[int] | None = None) -> Any:
+        """The plain data at ``path``. A call that reads every document passes the same
+        ``tally`` each time (see ``value_of``); it is added to once, however often the read
+        has to be made."""
+        value, spent = self._value(d, path, tally)
+        if tally is not None:
+            tally[:] = spent
+        return value
+
     @_settled
-    def value(self, d: int, path: Any) -> Any:
+    def _value(self, d: int, path: Any, tally: list[int] | None) -> tuple[Any, list[int] | None]:
         self._free()
         doc, loc = self._find(d, path)
-        return T.value_of(doc, loc.row, self._p.limits)
+        tally = None if tally is None else list(tally)  # a read made again starts over
+        if tally is not None and d == 0 and self._p.bom:
+            tally[3] += 3  # the stream's bytes start with its byte order mark
+        try:
+            return T.value_of(doc, loc.row, self._p.limits, tally), tally
+        except YAMLError as exc:
+            if tally is None or not d or exc.line is None:
+                raise
+            # A call over the whole stream says where in the stream, not in the document.
+            before = "".join(x.text for x in self._p.docs[:d])
+            line = exc.line + before.count("\n") + before.count("\r") - before.count("\r\n")
+            raise make_error(exc.message, exc.category, line, exc.column) from None
+
+    @_settled
+    def items(self, d: int, path: Any, indices: list[int]) -> tuple[list, list[int]]:
+        """The items of a sequence at ``indices``, read as one: ``(values, collections)``.
+        ``collections`` lists the places in ``values`` that hold a collection, left ``None``."""
+        self._free()
+        doc, loc = self._find(d, path)
+        rows = T.children(doc, T.follow(doc, loc.row))
+        chosen = [rows[i] for i in indices]
+        nested = [p for p, r in enumerate(chosen) if doc.kind[T.follow(doc, r)] in (K_MAP, K_SEQ)]
+        skip = set(nested)
+        read = iter(
+            T.values_of(doc, [r for p, r in enumerate(chosen) if p not in skip], self._p.limits)
+        )
+        return [None if p in skip else next(read) for p in range(len(chosen))], nested
 
     @_settled
     def read(self, d: int, path: Any) -> tuple[str, Any]:

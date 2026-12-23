@@ -20,6 +20,8 @@ pub struct Lim {
     pub digits: usize,
     /// `Limits.key_collisions`; `usize::MAX` for no bound.
     pub collisions: usize,
+    /// Alias budgets hold for a whole stream as well as for each document.
+    pub alias_per_stream: bool,
 }
 
 fn size(v: u64) -> usize {
@@ -39,6 +41,7 @@ impl Lim {
         documents: usize::MAX,
         digits: 4300,
         collisions: usize::MAX,
+        alias_per_stream: false,
     };
 
     /// The `Limits()` object that stands for the defaults, once the package has registered it.
@@ -81,6 +84,7 @@ impl Lim {
         let collisions: Option<u64> = limits.getattr("key_collisions")?.extract()?;
         Ok(Lim {
             collisions: collisions.map_or(usize::MAX, size),
+            alias_per_stream: limits.getattr("alias_per_stream")?.extract()?,
             depth: size(t.0),
             nodes_factor: size(t.1),
             nodes_floor: size(t.2),
@@ -115,6 +119,39 @@ impl Lim {
     pub fn byte_budget(&self, read: usize) -> usize {
         self.bytes_factor.saturating_mul(read).max(self.bytes_floor)
     }
+}
+
+/// What aliases, and the tags beside them, have been charged over a whole stream. Sharing keeps a
+/// load small, but a call that returns every document hands all of it over at once, so under
+/// `alias_per_stream` the alias budgets hold for the stream as well as for each document.
+#[derive(Clone, Copy, Default)]
+pub struct StreamSpent {
+    /// Nodes of the documents before the current one.
+    pub past_nodes: usize,
+    /// What aliases would copy, in nodes and in bytes (bytes include `%TAG` prefixes).
+    pub nodes: usize,
+    pub bytes: usize,
+}
+
+impl StreamSpent {
+    /// Whether the nodes are past the budget, `own` being those of the current document so far.
+    pub fn too_many_nodes(&self, lim: &Lim, own: usize) -> bool {
+        self.nodes > lim.node_budget(self.past_nodes.saturating_add(own))
+    }
+
+    /// Whether the bytes are past the budget, `read` being those of the stream read so far.
+    pub fn too_many_bytes(&self, lim: &Lim, read: usize) -> bool {
+        self.bytes > lim.byte_budget(read)
+    }
+}
+
+/// The refusal when the documents of a stream run out of their common alias budget. The pure
+/// backend has the same words.
+pub fn shared_budget_message(field: &str) -> String {
+    format!(
+        "the documents of the stream share one alias budget and together go past it: raise \
+         {field} with Limits.replace(...), or set alias_per_stream=False for a budget per document"
+    )
 }
 
 /// A mapping with no more keys than this that are not strings cannot cost much.

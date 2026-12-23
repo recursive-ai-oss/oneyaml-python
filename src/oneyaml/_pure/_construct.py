@@ -21,8 +21,17 @@ from typing import Any
 
 from .._errors import YAMLError, make_error
 from .._hashes import FREE, MESSAGE, colliding_key, tagged_collides
-from .._limits import _NONE
+from .._limits import _NONE, shared_budget_message
 from .._types import FrozenMapping, Tagged, freeze
+from ._cost import (
+    FLOAT_TAG,
+    INT_TAG,
+    node_cost,
+    number_cost,
+    scalar_cost,
+    text_bytes,
+    value_bytes,
+)
 from ._decode import decode
 from ._parser import (
     ALIAS,
@@ -33,12 +42,16 @@ from ._parser import (
     SCALAR,
     SEQ_END,
     SEQ_START,
+    TAG_LIMIT_MESSAGE,
+    Extent,
+    TagBudget,
     empty_key_offset,
     linecol,
     parse_events,
+    tag_span,
 )
-from ._resolve import _WRONG_FOR_COLLECTION as _WRONG_COLLECTION
 from ._resolve import (
+    _NUMBER,
     COLLECTION_OK,
     KEYWORDS,
     NUMBER_START,
@@ -48,6 +61,7 @@ from ._resolve import (
     number,
     tagged_scalar,
 )
+from ._resolve import _WRONG_FOR_COLLECTION as _WRONG_COLLECTION
 from ._resolve11 import (
     KEYWORDS11,
     MERGE,
@@ -97,16 +111,19 @@ def parse(data: Any, limits: Any, schema: str = "core", multi: bool = True) -> P
     text = decode(data)
     if input_size < _NONE and not binary and _utf8_len(text) > input_size:
         raise make_error(f"the input is over the limit of {input_size} bytes", "limit")
+    tags = TagBudget(bf, bfloor)
     args = (
         None if digits >= _NONE else digits,
         None if depth >= _NONE else depth,
         (nf, nfloor, bf, bfloor),
         limits.key_collisions,
+        tags.costs,
+        limits.alias_per_stream,
     )
     events: list[tuple] = []
     try:
         try:
-            events = parse_events(text, sys.maxsize if depth >= _NONE else depth)
+            events = parse_events(text, sys.maxsize if depth >= _NONE else depth, tags)
         except YAMLError as exc:
             # The event list the parser kept is not part of the error. It is read once more
             # because a reader that builds as it goes meets a duplicate key or an alias bomb
@@ -234,7 +251,7 @@ def load(data: Any, limits: Any, multi: bool, schema: str = "core") -> Any:
     return build(parse(data, limits, schema, multi), multi, schema)
 
 
-def _hooked(number, tagged_scalar, tag_collection, parse_float, tags):
+def _hooked(number, tagged_scalar, tag_collection, parse_float, tags, ours):
     """The scalar and tag readers with the caller's hooks around them. Wrapping the readers keeps
     a load without hooks exactly as fast as it was: the build loop does not know about them."""
     if parse_float is not None:
@@ -248,27 +265,54 @@ def _hooked(number, tagged_scalar, tag_collection, parse_float, tags):
                 return parse_float(v)
             return r
 
-    if tags:
+    if parse_float is not None or tags:
         plain_scalar = tagged_scalar
         plain_collection = tag_collection
 
         def tagged_scalar(tag, v, cap, wide):  # noqa: F811
             r = plain_scalar(tag, v, cap, wide)
             if type(r) is Tagged:
-                make = tags.get(r.tag)
-                if make is not None:
-                    return make(r.value)
+                return _make(tags, r, ours)
             return r
 
         def tag_collection(tag, v, is_map, e0):  # noqa: F811
             r = plain_collection(tag, v, is_map, e0)
             if type(r) is Tagged:
-                make = tags.get(r.tag)
-                if make is not None:
-                    return make(r.value)
+                return _make(tags, r, ours)
             return r
 
     return number, tagged_scalar, tag_collection
+
+
+def _make(tags: Any, r: Tagged, ours: dict[int, Any]) -> Any:
+    """``r``, or what the caller's hook for its tag makes of it. ``ours`` holds the tagged
+    values whose tags the reader has already counted: its own, and one a hook hands back under
+    the tag of the node."""
+    make = tags.get(r.tag) if tags else None
+    if make is None:
+        ours[id(r)] = r
+        return r
+    made = make(r.value)
+    if type(made) is Tagged and made.tag == r.tag:
+        ours[id(made)] = made
+    return made
+
+
+def _number_extra(text: str, tag: str | None, style: str, v: Any, hooked: bool) -> int:
+    """What a number costs beyond what its value says: the budget goes by the text, and with
+    ``parse_float`` (``hooked``) a float is handed to the hook as text."""
+    if tag is None:
+        if style != ":" or text[:1] not in NUMBER_START:
+            return 0
+    elif tag == FLOAT_TAG:
+        return scalar_cost(text, tag, style) - value_bytes(v)
+    elif tag != INT_TAG:
+        return 0
+    if hooked and tag is None and type(v) in _PLAIN:
+        m = _NUMBER(text)
+        if m is not None and m.lastindex == 4:
+            return len(text) - value_bytes(v)
+    return number_cost(text) - value_bytes(v) if type(v) is int or type(v) is float else 0
 
 
 def load_with(
@@ -297,10 +341,12 @@ def load_with(
         None if depth >= _NONE else depth,
         (nf, nfloor, bf, bfloor),
         limits.key_collisions,
+        {},
+        limits.alias_per_stream,
     )
     # The native reader checks the input and scalar sizes and the document count itself.
     try:
-        events = native_events(data, limits)
+        events = native_events(data, limits, args[4])
         return build(Parsed(decode(data), events, args), multi, schema, hooks)
     except YAMLError:
         # The pure parser stops at faults the native events pass over (an alias with no anchor)
@@ -349,6 +395,8 @@ def _build(  # noqa: C901
     depth: int | None,
     budget: tuple[int, int, int, int],
     collisions: int | None = None,
+    costs: dict[int, tuple[int, str]] | None = None,
+    shared: bool = False,
     partial: bool = False,
     schema: str = "core",
     hooks: tuple | None = None,
@@ -370,9 +418,13 @@ def _build(  # noqa: C901
     keywords, number_start, word_start, number, tagged_scalar, tag_collection, make_map = _SCHEMAS[
         schema
     ]
+    parse_float = None
     if hooks is not None:
+        ours: dict[int, Any] = {}
+        info[_OURS] = (0, 0, 0, ours)
+        parse_float = hooks[0]
         number, tagged_scalar, tag_collection = _hooked(
-            number, tagged_scalar, tag_collection, *hooks
+            number, tagged_scalar, tag_collection, *hooks, ours
         )
     merge_map = _map_merging
     if collisions is not None:
@@ -384,7 +436,16 @@ def _build(  # noqa: C901
     # aliases have been charged so far.
     doc_i = doc_start = closed = 0
     charged_nodes = charged_bytes = 0
-    ascii_text = text.isascii()
+    extent = Extent(text, 0)
+    # With ``shared`` the budgets hold for the stream too, since its documents are handed over
+    # together: the nodes of earlier documents, and what aliases and tags have been charged.
+    past_nodes = all_nodes = all_bytes = 0
+    stream = Extent(text, 0)
+    # What tags were charged for %TAG prefixes so far, what each anchored node holds of that,
+    # and where the count stood when each anchored collection opened. Used only with ``costs``.
+    tagged = tag_cost = 0
+    held: dict[str, int] = {}
+    marks: dict[int, int] = {}
     e: tuple = ()
     try:
         for i, e in enumerate(events):
@@ -406,6 +467,14 @@ def _build(  # noqa: C901
                                 else:
                                     v = "<<"
                 else:
+                    tag_cost = node_cost(None, tag, text, e[1])
+                    tagged += tag_cost
+                    if costs and (cost := costs.get(id(tag))):
+                        charged_bytes += cost[0]
+                        all_bytes += cost[0]
+                        if all_bytes > bfloor:
+                            _check_tag(text, extent, charged_bytes, e[1], bf, bfloor)
+                            _check_tag(text, stream, all_bytes, e[1], bf, bfloor, _SHARED)
                     v = tagged_scalar(tag, v, cap, wide)
                     if v is MERGE:  # the tag !!merge
                         if stack and stack[-1][1][0] == MAP_START and not len(cur) & 1:
@@ -414,10 +483,20 @@ def _build(  # noqa: C901
                             raise Fail(
                                 "the merge tag is only meaningful on a mapping key", "construct"
                             )
+                # A hook's object may not say how much text it holds.
+                if hooks is not None and type(v) not in _PLAIN and (anchors or e[4] is not None):
+                    _record_made(info, v, 1, value_bytes(e[7]), 0)
+                # Inside an anchored collection a number's text is part of what an alias costs.
+                if marks:
+                    tagged += _number_extra(e[7], tag, e[6], v, parse_float is not None)
                 add(v)
                 a = e[4]
                 if a is not None:
                     anchors[a] = v
+                    name_cost = node_cost(None, anchor=a)
+                    tagged += name_cost
+                    held[a] = name_cost if tag is None else name_cost + tag_cost
+                    held[a] += _number_extra(e[7], tag, e[6], v, parse_float is not None)
             elif k == MAP_END or k == SEQ_END:  # noqa: SIM109 (hot loop)
                 closed += 1
                 buf = cur
@@ -434,13 +513,18 @@ def _build(  # noqa: C901
                 if tag is not None:
                     if collisions is not None and tagged_collides(tag, v, collisions):
                         raise Fail(MESSAGE, "limit", e0[2])
-                    v = tag_collection(tag, v, k == MAP_END, e0)
+                    made = tag_collection(tag, v, k == MAP_END, e0)
+                    # Only what an anchored node holds is ever asked for again.
+                    if hooks is not None and anchors and made is not v and type(made) not in _PLAIN:
+                        _record_made(info, made, *_measure(v, info)[:3])
+                    v = made
                 add(v)
                 a = e0[3]
                 # An alias means the latest node of that name; one defined inside this node
                 # (a redefinition) already took the name over.
                 if a is not None and anchors[a] is _OPEN:
                     anchors[a] = v
+                    held[a] = tagged - marks.pop(id(e0))
                     if type(v) in _COLLECTIONS:  # a tag hook may have made it something else
                         _measure(v, info)
             elif k == MAP_START or k == SEQ_START:  # noqa: SIM109 (hot loop)
@@ -450,6 +534,16 @@ def _build(  # noqa: C901
                 a = e[3]
                 if a is not None:
                     anchors[a] = _OPEN
+                    marks[id(e)] = tagged
+                    tagged += node_cost(None, anchor=a)
+                if e[4] is not None:
+                    tagged += node_cost(None, e[4], text, e[1])
+                    if costs and (cost := costs.get(id(e[4]))):
+                        charged_bytes += cost[0]
+                        all_bytes += cost[0]
+                        if all_bytes > bfloor:
+                            _check_tag(text, extent, charged_bytes, e[1], bf, bfloor)
+                            _check_tag(text, stream, all_bytes, e[1], bf, bfloor, _SHARED)
             elif k == ALIAS:
                 v = anchors.get(e[3], missing)
                 if v is _OPEN:
@@ -460,7 +554,7 @@ def _build(  # noqa: C901
                     raise Fail("an alias to a merge key cannot be constructed", "construct")
                 ent = info.get(id(v))
                 if ent is None:
-                    nodes, size, height = 1, _bytes(v), 0
+                    nodes, size, height = 1, value_bytes(v), 0
                 else:
                     nodes, size, height = ent[0], ent[1], ent[2]
                 # The shared object nests as deep as the anchored one, wherever it is used.
@@ -469,14 +563,22 @@ def _build(  # noqa: C901
                 # What a copy would hold: loading is cheap because of the sharing, but whoever
                 # walks the result (a dump, a comparison) pays for the expansion.
                 charged_nodes += nodes
+                extra = held[e[3]]
+                size += extra
+                tagged += extra
                 charged_bytes += size
-                if charged_nodes > max(nf * (i - doc_i - closed), nfloor):
+                all_nodes += nodes
+                all_bytes += size
+                own = i - doc_i - closed
+                if charged_nodes > max(nf * own, nfloor):
                     raise Fail("alias expansion exceeds the node limit", "limit")
-                if charged_bytes > max(bf * (e[1] - doc_start), bfloor) and (
-                    ascii_text
-                    or charged_bytes > max(bf * _utf8_len(text[doc_start : e[1]]), bfloor)
-                ):
+                if all_bytes > bfloor and extent.over(charged_bytes, e[1], bf, bfloor):
                     raise Fail("alias expansion exceeds the byte limit", "limit")
+                # The document has room; now what the whole stream has taken.
+                if all_nodes > max(nf * (past_nodes + own), nfloor):
+                    raise Fail(shared_budget_message("alias_nodes"), "limit")
+                if all_bytes > bfloor and stream.over(all_bytes, e[1], bf, bfloor):
+                    raise Fail(shared_budget_message("alias_bytes"), "limit")
                 add(v)
             elif k == DOC_START:
                 if docs and not multi:
@@ -488,13 +590,19 @@ def _build(  # noqa: C901
                     )
                 anchors = {}
                 info = {}
+                if hooks is not None:
+                    info[_OURS] = (0, 0, 0, ours)
                 wide.clear()
                 cur = []
                 add = cur.append
                 doc_i, doc_start, closed = i, e[1], 0
-                charged_nodes = charged_bytes = 0
+                charged_nodes = charged_bytes = tagged = 0
+                extent = Extent(text, doc_start)
+                if not shared:  # the stream's counts then never say more than the document's
+                    past_nodes = all_nodes = all_bytes = 0
             elif k == DOC_END:
                 docs.append(cur[0] if cur else None)
+                past_nodes += i - doc_i - closed - 1
         while partial and stack:
             # The input broke off inside collections: check what they hold so far.
             buf = cur
@@ -508,6 +616,29 @@ def _build(  # noqa: C901
     return docs
 
 
+_FREE = (0, "")
+# A tag that fits its document but not what aliases and tags have taken of the stream.
+_SHARED = shared_budget_message("alias_bytes")
+# What a hook can return without being remembered: a value that says its own size.
+_PLAIN = frozenset({str, int, float, bool, type(None), bytes})
+
+
+def _check_tag(
+    text: str,
+    extent: Extent,
+    spent: int,
+    node: int,
+    factor: int,
+    floor: int,
+    message: str = TAG_LIMIT_MESSAGE,
+) -> None:
+    """Refuse the tag of the node whose properties begin at ``node`` if aliases and tags
+    together are past the budget of the text read up to the end of that tag."""
+    at, end = tag_span(text, node)
+    if extent.over(spent, end, factor, floor):
+        raise Fail(message, "limit", at)
+
+
 def _offset(e: tuple) -> int:
     """Where a node's own text starts (after its tag and anchor)."""
     if e[0] == SCALAR:
@@ -515,19 +646,20 @@ def _offset(e: tuple) -> int:
     return e[1] if len(e) > 1 and isinstance(e[1], int) else 0
 
 
-def _bytes(x: Any) -> int:
-    """The bytes of text a scalar value stands for (what a copy of it would hold)."""
-    t = type(x)
-    if t is str:
-        return len(x) if x.isascii() else len(x.encode("utf-8", "surrogatepass"))
-    if t is bytes:
-        return len(x)
-    if t is int:
-        # Past 64 bits the loader keeps the text; estimate its length in decimal digits.
-        return 0 if -(1 << 63) <= x < (1 << 63) else x.bit_length() * 30103 // 100000 + 1
-    if t is Tagged:
-        return _bytes(x.value)
-    return 0
+def _record_made(info: dict, made: Any, nodes: int, size: int, height: int) -> None:
+    """What an alias to ``made``, the result of a hook, is charged: that of the node it was made
+    from, or of what it holds if that is more. A hook may hand out one object for several nodes;
+    it costs as much as the largest."""
+    if type(made) in _COLLECTIONS:
+        _measure(made, info)
+    old = info.get(id(made))
+    if old is not None:
+        nodes, size, height = max(nodes, old[0]), max(size, old[1]), max(height, old[2])
+    info[id(made)] = (nodes, size, height, made)
+
+
+# Where ``info`` keeps the tagged values whose tags are already counted (no object has this id).
+_OURS = -1
 
 
 def _measure(root: Any, info: dict[int, tuple[int, int, int, Any]]) -> tuple[int, int, int, Any]:
@@ -540,6 +672,7 @@ def _measure(root: Any, info: dict[int, tuple[int, int, int, Any]]) -> tuple[int
     if ent is not None:
         return ent
     work = [root]
+    entered: set[int] = set()  # on the way down: what a hook made may hold itself
     while work:
         obj = work[-1]
         if id(obj) in info:
@@ -556,24 +689,34 @@ def _measure(root: Any, info: dict[int, tuple[int, int, int, Any]]) -> tuple[int
             kids = list(obj)
         else:  # Tagged: the tag is no node of its own
             kids = (obj.value,)
-        waiting = [c for c in kids if type(c) in _COLLECTIONS and id(c) not in info]
+        waiting = [
+            c
+            for c in kids
+            if type(c) in _COLLECTIONS and id(c) not in info and id(c) not in entered
+        ]
         if waiting:
+            entered.add(id(obj))
             work.extend(waiting)
             continue
         work.pop()
         if t is Tagged:
             c = obj.value
             sub = info.get(id(c)) if type(c) in _COLLECTIONS else None
-            info[id(obj)] = (1, _bytes(c), 0, obj) if sub is None else (*sub[:3], obj)
+            nodes, size, height = (1, value_bytes(c), 0) if sub is None else sub[:3]
+            # A tag that a hook put there is text nothing else has counted.
+            ours = info.get(_OURS)
+            if ours is not None and id(obj) not in ours[3]:
+                size += text_bytes(obj.tag)
+            info[id(obj)] = (nodes, size, height, obj)
             continue
         nodes = 1
         size = 0
         height = 0
         for c in kids:
-            sub = info.get(id(c)) if type(c) in _COLLECTIONS else None
+            sub = info.get(id(c))  # a collection, or what a hook made of a node
             if sub is None:
                 nodes += 1
-                size += _bytes(c)
+                size += value_bytes(c)
             else:
                 nodes += sub[0]
                 size += sub[1]
@@ -797,7 +940,7 @@ def _map_merging(buf, e0, e_end, events, info, wide, intern_key, own_map=None, c
         sub = _measure(c, info) if type(c) in _COLLECTIONS else None
         if sub is None:
             nodes += 1
-            size += _bytes(c)
+            size += value_bytes(c)
         else:
             nodes += sub[0]
             size += sub[1]
