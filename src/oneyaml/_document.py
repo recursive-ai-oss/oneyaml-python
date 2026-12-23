@@ -11,6 +11,7 @@ of quietly addressing whatever is there now.
 from __future__ import annotations
 
 import enum
+import operator
 import re
 import sys
 import threading
@@ -564,12 +565,19 @@ class _Node:
 
     def __contains__(self, key: Any) -> bool:
         # A sequence compares its items with ``key`` as given, outside the lock.
-        name = key if type(key) in _PLAIN else plain_key(key)
+        name, unfit = key, None
+        if type(key) not in _PLAIN:
+            try:
+                name = plain_key(key)
+            except TypeError as exc:
+                unfit = exc  # it names no key, but a sequence may still hold it
 
         def read() -> bool | None:
             kind = self._kind()
             h = self._h()
             if kind == "mapping":
+                if unfit is not None:
+                    raise unfit.with_traceback(None)
                 path = (*self._path, _token(name))
                 try:
                     h.kind(self._d, list(path))
@@ -727,8 +735,8 @@ class SequenceView(_Node, MutableSequence):
         return _Node.__eq__(self, other)
 
     def insert(self, index: int, value: Any) -> None:
-        if isinstance(index, int):
-            index = int.__add__(index, 0)
+        # Read as a plain int now: comparing another object would run its code under the lock.
+        index = int.__add__(index, 0) if isinstance(index, int) else operator.index(index)
         value = _prepared(self._core, value)
         with self._core.lock:
             at = 0

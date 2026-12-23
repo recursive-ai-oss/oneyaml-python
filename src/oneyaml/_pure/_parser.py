@@ -84,6 +84,13 @@ _FOLD = re.compile(r"(?<![ \t])[ \t]*(?:\r\n|\r|\n)(?:[ \t]*(?:\r\n|\r|\n))*[ \t
 _HEADER = re.compile(r"[|>](?:([1-9])([+-])?|([+-])([1-9])?)?").match
 _LEAD = _always(r"(?:[ ]*(?:\r\n|\r|\n))*( *)")
 _DIRECTIVE = re.compile(r"%([^ \t\r\n]+)([^\r\n]*)").match
+# Only spaces and tabs separate a directive's parameters: U+0085, U+00A0 and the like are part of
+# the word they stand in, unlike for str.split.
+_PARAMS = re.compile(r"[^ \t]+").findall
+# A %TAG prefix (productions 93 to 95): URI characters, the first not a flow indicator.
+_TAG_PREFIX = re.compile(
+    r"(?![,\[\]])(?:[0-9A-Za-z\-#;/?:@&=+$,_.!~*'()\[\]]|%[0-9A-Fa-f]{2})+"
+).fullmatch
 _NONPRINTABLE = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]"
 )
@@ -489,6 +496,13 @@ def _unpercent(text: str) -> str:
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:").match
 
 
+def _version_number(digits: str) -> int:
+    """A part of a ``%YAML`` version. Past 64 bits its size no longer matters, and ``int`` refuses
+    very long text."""
+    digits = digits.lstrip("0")
+    return int(digits or "0") if len(digits) < 20 else 1 << 64
+
+
 def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> tuple[int, str]:
     """Scan the tag at ``j``; returns the end and the resolved tag."""
     if s.startswith("!<", j):
@@ -522,6 +536,8 @@ def _resolve_tag(s: str, j: int, handles: dict[str, str] | None, flow: bool) -> 
             p += 1
         raise _fail(s, e - len(suffix) + p, "a percent escape needs two hexadecimal digits")
     if handle is None:
+        if not suffix:
+            return e, "!"  # the non-specific tag, which no %TAG directive redefines (6.9.1)
         prefix = handles.get("!", "!") if handles else "!"
         return e, prefix + _unpercent(suffix)
     if handle == "":
@@ -1117,27 +1133,28 @@ def _parse(  # noqa: C901
                 name, rest = dm.group(1), dm.group(2)
                 rest = re.split(r"[ \t]#", rest, maxsplit=1)[0]
                 if name == "YAML":
-                    parts = rest.split()
+                    parts = _PARAMS(rest)
                     if version is not None:
                         raise fail(j, "a document has one %YAML directive")
-                    mv = re.fullmatch(r"(\d+)\.(\d+)", parts[0]) if len(parts) == 1 else None
+                    mv = re.fullmatch(r"([0-9]+)\.([0-9]+)", parts[0]) if len(parts) == 1 else None
                     if mv is None or rest[:1] not in " \t":
                         raise fail(j, "malformed %YAML directive")
-                    version = (int(mv.group(1)), int(mv.group(2)))
+                    version = (_version_number(mv.group(1)), _version_number(mv.group(2)))
                     if version[0] != 1:
                         raise fail(j, "only YAML 1.x documents are supported")
                 elif name == "TAG":
-                    parts = rest.split()
+                    parts = _PARAMS(rest)
                     if (
                         len(parts) != 2
                         or not re.fullmatch(r"!(?:[0-9A-Za-z-]*!)?", parts[0])
                         or rest[:1] not in " \t"
+                        or not _TAG_PREFIX(parts[1])
                     ):
                         raise fail(j, "malformed %TAG directive")
                     tags = tags or {}
                     if parts[0] in tags:
                         raise fail(j, f"the tag handle {parts[0]} is declared twice")
-                    tags[parts[0]] = parts[1]
+                    tags[parts[0]] = _unpercent(parts[1])
                 saw_directive = True
                 i = dm.end()
                 continue

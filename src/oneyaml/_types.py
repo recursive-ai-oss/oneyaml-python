@@ -163,8 +163,8 @@ def plain_key(key: Any) -> Any:
     """``key`` as the plain value it holds, a subclass of a key type read by its base value.
 
     Looking a key up hashes, compares and formats it, and a subclass may run any code in those
-    methods; a document converts its keys with this before it takes its lock. Objects of other
-    types are returned as they are, for the lookup to refuse."""
+    methods; a document converts its keys with this before it takes its lock. An object of another
+    type is returned as it is, for the lookup to refuse; inside a key it is a ``TypeError``."""
     if type(key) in _KEY_LEAVES:
         return key
     out: list[Any] = []
@@ -207,8 +207,13 @@ def plain_key(key: Any) -> Any:
                 kind, parts = list, list(list.__iter__(x))
             work.append((kind, len(parts), depth))
             work.extend((part, None, depth + 1) for part in reversed(parts))
-        else:
+        elif issubclass(t, bytes):
+            out.append(bytes.__add__(x, b""))
+        elif not depth or t is bytearray:
             out.append(x)
+        else:
+            # No key holds such an object, and looking for one would run its methods.
+            raise TypeError(f"{t.__name__} cannot be a YAML mapping key here")
     return out[0]
 
 

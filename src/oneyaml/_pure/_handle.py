@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections.abc import Callable
+from functools import wraps
 from threading import get_ident
 from typing import Any
 
@@ -64,6 +65,33 @@ def _in_use() -> YAMLError:
     )
 
 
+# How often a read is made again because the document was edited while it ran.
+_TRIES = 8
+
+
+def _settled(call: Callable[..., Any]) -> Callable[..., Any]:
+    """Make a read again when code that ran during it on the same thread (a finalizer, a signal
+    handler) edited the document: the rows it was walking may be another node's by now. Whether
+    the path still names the same item is for the caller, who watches the version. Other
+    threads are kept out by the lock a ``Document`` holds."""
+
+    @wraps(call)
+    def read(self: Any, *args: Any) -> Any:
+        for _ in range(_TRIES):
+            seen = self._edits
+            try:
+                result = call(self, *args)
+            except Exception:
+                if seen == self._edits or self._editor != get_ident():
+                    raise
+                continue
+            if seen == self._edits or self._editor != get_ident():
+                return result
+        raise make_error(f"the document was edited during each of {_TRIES} tries to read", "other")
+
+    return read
+
+
 def _refused(exc: E.Refusal) -> PatchError:
     """The error of a patch or pointer call."""
     return PatchError(exc.message, category=exc.category, index=exc.index)
@@ -77,7 +105,7 @@ def _fail(exc: E.Refusal) -> Exception:
 class Handle:
     """A lossless stream. Documents are addressed by index, nodes by a list of tokens."""
 
-    __slots__ = ("_busy", "_edits", "_lines", "_p", "stamp")
+    __slots__ = ("_busy", "_editor", "_edits", "_lines", "_p", "stamp")
 
     def __init__(self, parsed: Parsed) -> None:
         self._p = parsed
@@ -86,7 +114,8 @@ class Handle:
         # meanwhile on this thread (a finalizer, a key's ``__eq__``) is refused: it would see
         # half an edit, and what it wrote would be lost if the edit were rolled back.
         self._busy = 0
-        self._edits = 0
+        self._edits = 0  # how often the text changed, and on which thread it last did
+        self._editor = 0
         # The stream's text and where its lines start, kept while the documents' text is.
         self._lines: tuple[list[str], str, list[int]] | None = None
 
@@ -104,6 +133,12 @@ class Handle:
         """Whether the version has moved past ``since``, the one a caller saw. A call that
         edits then does nothing and returns None."""
         return since is not None and since != self.stamp[0]
+
+    def _changed(self, doc: Doc, before: str) -> None:
+        """Note an edit that left other text than it found: rows found before it are gone."""
+        if doc.text != before:
+            self._edits += 1
+            self._editor = get_ident()
 
     def count(self) -> int:
         return len(self._p.docs)
@@ -144,16 +179,19 @@ class Handle:
         except E.Refusal as exc:
             raise _fail(exc) from None
 
+    @_settled
     def kind(self, d: int, path: Any) -> str:
         self._free()
         doc, loc = self._find(d, path)
         return KIND_NAMES[doc.kind[T.follow(doc, loc.row)]]
 
+    @_settled
     def value(self, d: int, path: Any) -> Any:
         self._free()
         doc, loc = self._find(d, path)
         return T.value_of(doc, loc.row, self._p.limits)
 
+    @_settled
     def read(self, d: int, path: Any) -> tuple[str, Any]:
         """``(kind, value)``: the value of a scalar, ``None`` for a collection (a view reads it
         by path). One walk where ``kind`` and ``value`` would make two."""
@@ -164,6 +202,7 @@ class Handle:
             return KIND_NAMES[k], None
         return KIND_NAMES[k], T.value_of(doc, loc.row, self._p.limits)
 
+    @_settled
     def length(self, d: int, path: Any) -> int:
         self._free()
         doc, loc = self._find(d, path)
@@ -172,6 +211,7 @@ class Handle:
             return T.count_items(doc, r)
         raise TypeError("a scalar has no length")
 
+    @_settled
     def keys(self, d: int, path: Any) -> list:
         """The keys of a mapping as Python values (collection keys frozen), in document order."""
         self._free()
@@ -192,6 +232,7 @@ class Handle:
         line, col = T.linecol(doc.text, exc.offset)
         return make_error(exc.message, exc.category, line, col, exc.offset)
 
+    @_settled
     def info(self, d: int, path: Any) -> tuple:
         """``(style, tag, anchor, comment, line, column)`` of the node itself."""
         self._free()
@@ -212,6 +253,7 @@ class Handle:
         line, col = T.linecol(before + doc.text, len(before) + pos)
         return style, tag, anchor, comment, line, col
 
+    @_settled
     def locate(self, d: int, path: Any) -> tuple[int, int, int, int, str | None]:
         """``(line, column, end_line, end_column, comment)`` of the node: 1-based, the end just
         after its last character. A negative integer counts a sequence from its end."""
@@ -321,6 +363,7 @@ class Handle:
         if self._moved(since) or (seen is not None and seen != self._edits):
             return _MOVED
         self._busy = get_ident()
+        before = doc.text
         try:
             value = None if prepared is None else prepared.value
             if prepared is None or not prepared.hinted:
@@ -341,7 +384,7 @@ class Handle:
             refusal = exc
         finally:
             self._busy = 0
-            self._edits += 1
+            self._changed(doc, before)
         # The document is as it was: what building the error runs may edit it.
         raise _fail(refusal)
 
@@ -380,15 +423,21 @@ class Handle:
         seen = self._edits
         if self._moved(since):
             return None
-        doc, loc = self._find(d, path, False)
-        r = loc.row
-        if doc.kind[r] == K_ALIAS:
-            raise make_error(
-                "the path goes through an alias; edit the anchored node instead", "refused-alias"
-            )
-        if doc.kind[r] != K_SEQ:
-            raise TypeError("only a sequence takes insert")
-        n = T.count_items(doc, r)
+        try:
+            doc, loc = self._find(d, path, False)
+            r = loc.row
+            if doc.kind[r] == K_ALIAS:
+                raise make_error(
+                    "the path goes through an alias; edit the anchored node instead",
+                    "refused-alias",
+                )
+            if doc.kind[r] != K_SEQ:
+                raise TypeError("only a sequence takes insert")
+            n = T.count_items(doc, r)
+        except Exception:
+            if seen != self._edits:
+                return None  # what was refused was found in rows an edit has since changed
+            raise
         shifts = index < n
 
         def work(value: Any) -> bool:
@@ -416,22 +465,30 @@ class Handle:
         seen = self._edits
         if self._moved(since):
             return None
-        doc, loc = self._find(d, path, False)
-        r = loc.row
-        if doc.kind[r] == K_ALIAS:
-            raise make_error(
-                "the path goes through an alias; edit the anchored node instead", "refused-alias"
-            )
-        if doc.kind[r] != K_MAP:
-            raise TypeError("only a mapping takes a key at a position")
-        self._free()
-        self._busy = get_ident()  # comparing keys can run the caller's code
         try:
-            found = T.find_entry(doc, r, key)[0]
-        finally:
-            self._busy = 0
-        if found != -1:
-            raise YAMLError(f"the mapping already has the key {key!r}", category="duplicate-key")
+            doc, loc = self._find(d, path, False)
+            r = loc.row
+            if doc.kind[r] == K_ALIAS:
+                raise make_error(
+                    "the path goes through an alias; edit the anchored node instead",
+                    "refused-alias",
+                )
+            if doc.kind[r] != K_MAP:
+                raise TypeError("only a mapping takes a key at a position")
+            self._free()
+            self._busy = get_ident()  # comparing keys can run the caller's code
+            try:
+                found = T.find_entry(doc, r, key)[0]
+            finally:
+                self._busy = 0
+            if found != -1:
+                raise YAMLError(
+                    f"the mapping already has the key {key!r}", category="duplicate-key"
+                )
+        except Exception:
+            if seen != self._edits:
+                return None
+            raise
 
         def work(value: Any) -> None:
             E.insert_entry(doc, loc, index, key, value)
@@ -450,14 +507,21 @@ class Handle:
         toks = _tokens(path)
         if not toks:
             raise TypeError("the root of a document has no entry to comment")
+        seen = self._edits
         if self._moved(since):
             return None
-        doc, loc = self._find(d, toks, False)
+        try:
+            doc, loc = self._find(d, toks, False)
+        except Exception:
+            if seen != self._edits:
+                return None
+            raise
         self._free()
-        if self._moved(since):
+        if self._moved(since) or seen != self._edits:
             return None
         self._busy = get_ident()
         snap = P.Snapshot(doc)
+        before = doc.text
         bounds = B.Bounds.of(self._p)
         try:
             if "above" in changes:
@@ -486,7 +550,7 @@ class Handle:
             return True
         finally:
             self._busy = 0
-            self._edits += 1
+            self._changed(doc, before)
         raise _fail(refusal)
 
     def _recomment(self, d: int, toks: list, doc: Doc, text: str) -> E.Loc:
@@ -549,12 +613,18 @@ class Handle:
         seen = self._edits
         if self._moved(since):
             return None
-        doc, parent = self._find(d, toks[:-1], False)
-        if doc.kind[parent.row] == K_ALIAS:
-            raise make_error(
-                "the path goes through an alias; edit the anchored node instead", "refused-alias"
-            )
-        doc, loc = self._find(d, toks, False)
+        try:
+            doc, parent = self._find(d, toks[:-1], False)
+            if doc.kind[parent.row] == K_ALIAS:
+                raise make_error(
+                    "the path goes through an alias; edit the anchored node instead",
+                    "refused-alias",
+                )
+            doc, loc = self._find(d, toks, False)
+        except Exception:
+            if seen != self._edits:
+                return None
+            raise
 
         def work(_: Any) -> bool:
             E.remove_node(doc, loc)
@@ -579,6 +649,7 @@ class Handle:
             raise E.refuse("patch-path", f"the stream has no document {d}")
         return docs[d]
 
+    @_settled
     def resolve(self, d: int, pointer: str) -> list:
         """The exact tokens an RFC 6901 pointer leads through (see ``_resolve``)."""
         self._free()
@@ -693,6 +764,7 @@ class Handle:
         self._free()
         self._busy = get_ident()
         snap = P.Snapshot(doc)
+        before = doc.text
         try:
             if work():
                 try:
@@ -706,7 +778,7 @@ class Handle:
             refusal = exc
         finally:
             self._busy = 0
-            self._edits += 1
+            self._changed(doc, before)
         raise _refused(refusal)
 
 
