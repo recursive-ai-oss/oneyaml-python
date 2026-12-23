@@ -336,3 +336,79 @@ def test_the_root_is_the_document_itself(api):
     assert doc["b"] == 2
     assert isinstance(oneyaml.parse("[1]\n").root, oneyaml.SequenceView)
     assert oneyaml.parse("5\n").root == 5
+
+
+# ---- calls that write more than once -----------------------------------------------------------
+
+
+def test_reverse_of_collections_is_refused_before_anything_is_written(api):
+    text = "- {a: 1}\n- {a: 2}\n"
+    doc = oneyaml.parse(text)
+    with pytest.raises(EditError):
+        doc.reverse()
+    assert str(doc) == text
+    scalars = oneyaml.parse("- 1  # one\n- 2\n- 3\n")
+    scalars.reverse()
+    assert str(scalars) == "- 3  # one\n- 2\n- 1\n"
+
+
+@pytest.mark.parametrize(
+    "text, call, error",
+    [
+        ("l: [1]\n", lambda d: d["l"].extend([2, object()]), TypeError),
+        ("l: [1]\n", lambda d: d["l"].__iadd__([2, object()]), TypeError),
+        ("a: 1\n", lambda d: d.update({"b": 2, "c": object()}), TypeError),
+        ("# c\n", lambda d: d.update({"b": 2, "c": object()}), TypeError),
+        ("d: &d 1\nj: *d\n", lambda d: d.update({"new": 2, "d": [0]}), EditError),
+        ("m: {k: &k 1}\nj: *k\n", lambda d: d["m"].clear(), EditError),
+        ("- 0\n- &d 1\n- *d\n", lambda d: d.reverse(), EditError),
+    ],
+)
+def test_a_call_that_is_refused_partway_changes_nothing(api, text, call, error):
+    doc = oneyaml.parse(text)
+    before = doc.to_python()
+    try:
+        call(doc)
+    except error:
+        assert str(doc) == text
+    else:  # it may also work, but then as a whole
+        assert error is EditError and doc.to_python() != before
+
+
+def test_update_and_extend_stop_at_a_limit_without_a_change(api):
+    doc = oneyaml.parse("l: [1]\n", limits=Limits(input_size=24))
+    for call in (
+        lambda: doc["l"].extend([2, "x" * 30]),
+        lambda: doc.update({"b": 2, "c": "x" * 30}),
+    ):
+        with pytest.raises(LimitError):
+            call()
+        assert str(doc) == "l: [1]\n"
+
+
+def test_clear_removes_an_anchor_together_with_its_aliases(api):
+    doc = oneyaml.parse("d: &d 1\nj: *d\n")
+    doc.clear()
+    assert doc.to_python() == {}
+
+
+@pytest.mark.parametrize(
+    "items",
+    [lambda d: [d], lambda d: [1, d], lambda d: d, lambda d: d.documents],
+)
+def test_dumps_all_refuses_a_document(api, items):
+    doc = oneyaml.parse("a: 1  # c\n")
+    out = io.StringIO()
+    with pytest.raises(TypeError, match=r"str\(doc\).*doc\.to_python\(\)"):
+        oneyaml.dumps_all(items(doc))
+    with pytest.raises(TypeError, match=r"str\(doc\)"):
+        oneyaml.dump_all(items(doc), out)
+    assert out.getvalue() == ""
+
+
+def test_patch_text_past_what_json_reads_is_a_limit_error(api):
+    doc = oneyaml.parse("a: 1\n", limits=Limits.none())
+    for text in ("[" * 200_000, '{"a": ' + "1" * 5000 + "}"):
+        with pytest.raises(PatchError) as e:
+            doc.merge_patch(text)
+        assert e.value.category == "limit" and str(doc) == "a: 1\n"

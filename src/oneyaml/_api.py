@@ -412,10 +412,16 @@ def dumps_all(
     sort_keys: bool = False,
 ) -> str:
     """Write each of ``objs`` as a document of one stream, separated by ``---``; the options
-    are those of :func:`dumps`."""
-    return _write_docs(
-        _documents(objs), _options(indent, flow, explicit_start), True, default, sort_keys
-    )
+    are those of :func:`dumps`. A :class:`Document` is a ``TypeError``: ``str(doc)`` is its
+    text, and ``doc.to_python()`` its data."""
+    if not isinstance(objs, _DOCUMENT):
+        objs = _documents(objs)
+    if isinstance(objs, _DOCUMENT) or any(isinstance(obj, _DOCUMENT) for obj in objs):
+        raise TypeError(
+            "dumps_all cannot keep the comments of a Document: str(doc) is its text, every "
+            "document of it, and doc.to_python() the data to write"
+        )
+    return _write_docs(objs, _options(indent, flow, explicit_start), True, default, sort_keys)
 
 
 def _write(fp: Any, text: str) -> None:

@@ -430,9 +430,9 @@ methods of `MutableMapping` or `MutableSequence`: `del`, `pop`, `popitem`, `inse
 `setdefault`, `append`, `extend`, `+=`, `remove` and so on. `pop` and `popitem` return plain
 data, so `doc["new"] = doc.pop("old")` moves a value (as data: its comments and layout are not
 taken along). The methods of `dict` and `list` beyond those are not there: `sort`, `copy`, `|`,
-`|=`, `+`, `*`, assigning or deleting a slice, and `reversed()` of a mapping. `reverse()` is
-for a sequence of scalars only: on one that holds collections it raises `StaleViewError`
-partway, leaving the document half reversed.
+`|=`, `+`, `*`, assigning or deleting a slice, and `reversed()` of a mapping. `update`, `extend`, `+=`, `clear`
+and `reverse()` are all or nothing: if one entry is refused, none is changed. `reverse()` is for a
+sequence of scalars; one that holds collections is refused with `EditError`.
 
 `Document` declares these methods for type checkers. `doc.root` is the root itself, typed as a
 `MappingView`, a `SequenceView`, a scalar or `None`, so that `isinstance` narrows it.
@@ -672,7 +672,7 @@ the comments before `---` and those set apart from the content by a blank line, 
 ### Writing a document as data
 
 `str(doc)` is the text, comments and layout included, and `oneyaml.dumps(doc)` and
-`oneyaml.dump(doc, fp)` write that same text, every document of the stream. A layout option
+`oneyaml.dump(doc, fp)` write that same text, every document of the stream. `dumps_all` and `dump_all` refuse a `Document` with a `TypeError`. A layout option
 (`indent`, `flow`, `sort_keys` and the rest) cannot apply to it and is a `TypeError`: write
 `doc.to_python()` to lay the data out anew. A view has no text of its own, so
 `oneyaml.dumps(view)` writes its value in the library's default layout. `copy.copy` and

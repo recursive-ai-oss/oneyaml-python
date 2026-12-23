@@ -556,15 +556,25 @@ class Handle:
             twin.set(d, [], value)
         else:
             twin.merge_patch(d, value)
+        self._adopt(twin)
+        return True
+
+    def restore(self, data: bytes) -> None:
+        """Go back to ``data``, the bytes this handle gave before some edits."""
+        self._free()
+        twin = parse(data, Limits.none())
+        twin._p.limits = self._p.limits
+        self._adopt(twin)
+
+    def _adopt(self, twin: Handle) -> None:
         self._begin()
         try:
-            p.docs, p.tail = twin._p.docs, twin._p.tail
+            self._p.docs, self._p.tail = twin._p.docs, twin._p.tail
             self._edits += 1
             self._editor = get_ident()
             self.stamp[0] += 1
         finally:
             self._busy = 0
-        return True
 
     # ---- comments -----------------------------------------------------------------------
 

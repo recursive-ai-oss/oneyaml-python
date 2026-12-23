@@ -399,6 +399,24 @@ _COMMENT_CHARS = re.compile(
 ).fullmatch
 
 
+def _all_or_nothing(core: _Core, steps: Callable[[], None]) -> None:
+    """Run ``steps``, edits made one after another: if one is refused, the document is left as
+    it was before the first. Every value they write is converted before this is called."""
+    with core.lock:
+        h = core.h
+        saved = h.emit()
+        try:
+            steps()
+        except BaseException:
+            if h.emit() != saved:
+                if hasattr(h, "reload"):
+                    h.reload(saved, True, h.edits())
+                else:
+                    h.restore(saved)
+                core.invalidate()
+            raise
+
+
 class _Unchanged(enum.Enum):
     UNCHANGED = "unchanged"
 
@@ -524,7 +542,10 @@ class _Node:
             key = plain_key(key)
         if not self._path and self._kind() == "empty" and self._start(key, value):
             return
-        value = _prepared(self._core, value)
+        self._set(key, _prepared(self._core, value))
+
+    def _set(self, key: Any, value: Any) -> None:
+        """Set ``key`` to ``value``, already converted."""
         with self._core.lock:
             path: tuple = ()
 
@@ -771,8 +792,37 @@ class MappingView(_Node, MutableMapping):
         if self._kind() == "empty":
             return
         with self._core.lock:
-            for key in _steady(self._core, lambda: self._h().keys(self._d, list(self._path))):
-                del self[key]
+            keys = _steady(self._core, lambda: self._h().keys(self._d, list(self._path)))
+
+            def steps() -> None:
+                for key in reversed(keys):  # an alias goes before its anchor
+                    del self[key]
+
+            _all_or_nothing(self._core, steps)
+
+    def update(self, other: Any = (), /, **kwargs: Any) -> None:
+        """As ``dict.update``, all or nothing."""
+        given = _Given()
+        MutableMapping.update(given, other, **kwargs)  # type: ignore[call-overload]
+        # Every key and value is read before the first is written.
+        pairs = []
+        for key, value in given.pairs:
+            if type(key) not in _PLAIN:
+                key = plain_key(key)
+            pairs.append((key, value))
+        if pairs and self._kind() == "empty":
+            if not all(isinstance(key, str) for key, _ in pairs):
+                raise TypeError("only a str key can start a mapping in an empty document")
+            first = {k: v.to_python() if isinstance(v, _Node) else v for k, v in pairs}
+            if _fill(self, "set", _prepared(self._core, first, pure=True)):
+                return
+        ready = [(key, _prepared(self._core, value)) for key, value in pairs]
+
+        def steps() -> None:
+            for key, value in ready:
+                self._set(key, value)
+
+        _all_or_nothing(self._core, steps)
 
     def insert(self, index: int, key: Any, value: Any) -> None:
         """Add ``key: value`` before the entry at position ``index``, counted as
@@ -840,8 +890,38 @@ class SequenceView(_Node, MutableSequence):
 
     def clear(self) -> None:
         with self._core.lock:
-            for i in reversed(range(len(self))):
-                del self[i]
+
+            def steps() -> None:
+                for i in reversed(range(len(self))):
+                    del self[i]
+
+            _all_or_nothing(self._core, steps)
+
+    def reverse(self) -> None:
+        """Reverse a sequence of scalars, all or nothing. Comments stay where they are. A
+        sequence that holds a collection is refused (:class:`EditError`): writing it anew
+        would lose its comments and layout."""
+        with self._core.lock:
+            values = list(self)
+            if any(isinstance(value, _Node) for value in values):
+                raise EditError("reverse() works only on a sequence of scalars", category="other")
+
+            def steps() -> None:
+                for i, value in enumerate(reversed(values)):
+                    self[i] = value
+
+            _all_or_nothing(self._core, steps)
+
+    def extend(self, values: Iterable[Any]) -> None:
+        """Append each of ``values``, all or nothing."""
+        # Read and converted before the first is written.
+        ready = [_prepared(self._core, value) for value in list(values)]
+
+        def steps() -> None:
+            for value in ready:
+                self._append(value)
+
+        _all_or_nothing(self._core, steps)
 
     def __eq__(self, other: Any) -> Any:
         return _Node.__eq__(self, other)
@@ -883,7 +963,9 @@ class SequenceView(_Node, MutableSequence):
     def append(self, value: Any) -> None:
         # One call into the backend: the length is not read first, so two threads appending
         # never choose the same place.
-        value = _prepared(self._core, value)
+        self._append(_prepared(self._core, value))
+
+    def _append(self, value: Any) -> None:
         with self._core.lock:
 
             def edit(h: Any, since: int | None) -> bool | None:
@@ -891,6 +973,16 @@ class SequenceView(_Node, MutableSequence):
                 return h.insert(self._d, list(self._path), sys.maxsize, value, since)
 
             _write(self._core, value, edit)
+
+
+class _Given:
+    """Takes what ``MutableMapping.update`` would write, in its order."""
+
+    def __init__(self) -> None:
+        self.pairs: list[tuple[Any, Any]] = []
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self.pairs.append((key, value))
 
 
 class _EmptyRoot(MappingView):
@@ -1173,7 +1265,8 @@ class Document(_Node):
         core, d = self._core, self._d
         if isinstance(patch, _Node):
             patch = patch.to_python()
-        if isinstance(patch, (str, bytes, bytearray, memoryview)):
+        text = isinstance(patch, (str, bytes, bytearray, memoryview))
+        if text:
             patch = read_json(patch, core.limits)
         elif how == "patch" and isinstance(patch, Iterable) and not isinstance(patch, Mapping):
             patch = list(patch)
@@ -1185,13 +1278,19 @@ class Document(_Node):
                 if isinstance(exc, PatchError):
                     raise
                 raise PatchError(exc.message, category=exc.category) from None
-        plain = type(patch) in _PLAIN
-        patch = core.h.prepare(patch) if plain else _prepared(core, patch)
-        if hasattr(patch, "hinted") and hasattr(core.h, "reload"):
-            # A patch writes values its own way, so the hints are dropped.
-            from ._pure._prepare import restyle
+        try:
+            plain = type(patch) in _PLAIN
+            patch = core.h.prepare(patch) if plain else _prepared(core, patch)
+            if hasattr(patch, "hinted") and hasattr(core.h, "reload"):
+                # A patch writes values its own way, so the hints are dropped.
+                from ._pure._prepare import restyle
 
-            patch = core.h.prepare(restyle(patch.value, True))
+                patch = core.h.prepare(restyle(patch.value, True))
+        except LimitError as exc:
+            if not text:
+                raise
+            # Text is refused as the patch it is, whichever limit it goes past.
+            raise PatchError(exc.message, category="limit") from None
         with core.lock:
             before = core.h.version()
             try:
