@@ -1000,7 +1000,11 @@ def replace_value(doc: Doc, loc: Loc, value: Any, keep_tag: bool = False) -> Non
     if coll and len(tv) > 0:
         _put_collection(doc, loc, tv, pr, anchor, row_tag, slot_kind, ind_end, pflow)
     else:
-        _put_inline(doc, loc, tv, coll, is_bytes, pr, anchor, row_tag, slot_kind, ind_end, pflow)
+        # A tag the caller gives says what the text is; one that stays changes nothing.
+        given = new_tag is not None
+        _put_inline(
+            doc, loc, tv, coll, is_bytes, pr, anchor, row_tag, given, slot_kind, ind_end, pflow
+        )
 
 
 def _inline_target(
@@ -1064,7 +1068,7 @@ def _inline_target(
 
 
 def _put_inline(
-    doc, loc, tv, is_empty_coll, is_bytes, pr, anchor, row_tag, slot_kind, ind_end, pflow
+    doc, loc, tv, is_empty_coll, is_bytes, pr, anchor, row_tag, given, slot_kind, ind_end, pflow
 ):
     r = loc.row
     text = doc.text
@@ -1113,9 +1117,7 @@ def _put_inline(
                 and doc.tag[r] is None
                 and W.plain_misread(doc.val[r])
             )
-            content, style, valtext = W.scalar_inline(
-                tv, hint, pflow, False, row_tag is not None, kept
-            )
+            content, style, valtext = W.scalar_inline(tv, hint, pflow, False, given, kept)
     if slot_kind == "map" and ind_end < 0:
         _set_missing_colon(doc, loc, pr, content, style, anchor, row_tag, valtext, row_kind)
         return
@@ -1597,6 +1599,8 @@ def _insert_flow(doc: Doc, p: int, anc: list[int], index: int | None, key: Any, 
                 before_row = entry[0] if is_map else entry
                 break
     hint, key_hint = sibling_hint(doc, p, before_row)
+    if W.is_collection(value):
+        hint = None  # a new collection's strings are not its siblings' kind
     if is_map:
         ktxt = W.scalar_inline(key, key_hint, True, True)[0]
         item = ktxt + ": " + W.flow_text(value, hint)

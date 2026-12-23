@@ -94,8 +94,27 @@ CASES = {
     "collection over such text": ("a: yes\n", put("a", ["no"]), "a:\n  - 'no'\n"),
     # What is not "such text" gives no exception.
     "over a tagged one": ("a: !x yes\nb: 0\n", put("b", "no"), "a: !x yes\nb: 'no'\n"),
-    "a string tag stays": ("a: !!str yes\n", put("a", "no"), "a: !!str no\n"),
-    "a custom tag stays": ("a: !x se\n", put("a", "no"), "a: !x no\n"),
+    "a string tag stays": ("a: !!str yes\n", put("a", "no"), "a: !!str 'no'\n"),
+    "a custom tag stays": ("a: !t yes\n", put("a", "no"), "a: !t 'no'\n"),
+    "patch replace under a tag": (
+        "a: !t x\n",
+        patch(op("replace", "/a", value="no")),
+        "a: !t 'no'\n",
+    ),
+    "patch add under a tag": ("a: !t x\n", patch(op("add", "/a", value="no")), "a: !t 'no'\n"),
+    "over a double-quoted one, the other plain": (
+        'a: "x"\nb: se\n',
+        put("b", "no"),
+        "a: \"x\"\nb: 'no'\n",
+    ),
+    "the quote of a sibling": ('n: "Kari"\nk: 5\n', put("z", "no"), 'n: "Kari"\nk: 5\nz: "no"\n'),
+    "an anchored sibling decides": ('- &a "q"\n', lambda d: d.append("no"), '- &a "q"\n- "no"\n'),
+    "a tagged sibling does not": ('- !t "q"\n', lambda d: d.append("no"), "- !t \"q\"\n- 'no'\n"),
+    "nor one tagged as a string": (
+        '- !!str "q"\n',
+        lambda d: d.append("no"),
+        "- !!str \"q\"\n- 'no'\n",
+    ),
     "over a single-quoted one": ("a: 'yes'\n", put("a", "no"), "a: 'no'\n"),
     "over a double-quoted one": ('a: "yes"\n', put("a", "no"), 'a: "no"\n'),
     "over a block scalar": ("a: |-\n  yes\n", put("a", "no"), "a: |-\n  no\n"),
@@ -216,6 +235,24 @@ def test_sixteen_siblings_are_looked_at(api, needed, written):
     doc = oneyaml.parse("- 'Kari'\n" + "- 'no'\n" * needed)
     doc.append("x")
     assert str(doc).endswith(f"\n- {written}\n")
+
+
+# The new entry takes its quoting from its neighbours; what is inside a new collection does not.
+NESTED = {
+    "append a mapping": ("['x']\n", lambda d: d.append({"k": "s"}), "['x', {k: s}]\n"),
+    "insert a list": ('["x"]\n', lambda d: d.insert(0, ["s", "no"]), "[[s, 'no'], \"x\"]\n"),
+    "the key of the entry": ("{'a': 1}\n", put("c", {"k": "s"}), "{'a': 1, 'c': {k: s}}\n"),
+    "values beside quotes": ("{a: 'x'}\n", put("c", {"k": ["s"]}), "{a: 'x', c: {k: [s]}}\n"),
+    "in block": ("- 'x'\n", lambda d: d.append({"k": "s"}), "- 'x'\n- k: s\n"),
+}
+
+
+@pytest.mark.parametrize("case", NESTED)
+def test_strings_inside_a_new_collection_copy_no_quotes(api, case):
+    source, edit, expected = NESTED[case]
+    doc = oneyaml.parse(source)
+    edit(doc)
+    assert str(doc) == expected
 
 
 # A key and its value are one entry of the sixteen.

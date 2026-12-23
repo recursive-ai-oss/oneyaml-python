@@ -294,6 +294,13 @@ NATIVE_DOCUMENT_DEVIATIONS.update(
                     "copy double-quoted",
                     "copy single-quoted",
                     "copy a collection",
+                    "a string tag stays",
+                    "a custom tag stays",
+                    "patch replace under a tag",
+                    "patch add under a tag",
+                    "over a double-quoted one, the other plain",
+                    "a tagged sibling does not",
+                    "nor one tagged as a string",
                 ),
             ),
             (
@@ -384,6 +391,16 @@ NATIVE_DOCUMENT_DEVIATIONS.update(
             ("test_a_longer_scalar_goes_with_its_tab_too", ('"b"', "|\\n x", "b\\n c")),
         )
         for case in cases
+    }
+)
+
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        ("test_strings_inside_a_new_collection_copy_no_quotes", "native-" + case): why
+        for case, why in (
+            ("insert a list", "the native engine leaves text a YAML 1.1 reader misreads plain"),
+            ("the key of the entry", "the native engine leaves the key of a new collection plain"),
+        )
     }
 )
 
