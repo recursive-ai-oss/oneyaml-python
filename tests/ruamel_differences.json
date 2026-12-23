@@ -1972,5 +1972,385 @@
  },
  "quoted:own/parse/margin-colon-after-a-block-scalar-key-belongs-to-the-outer-mapping": {
   "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "rt:own/diagnostics/bare-node-after-a-marked-comment-line-needs-a-marker": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/byte-order-mark-after-a-block-entry-indicator": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/byte-order-mark-before-a-comment-inside-a-flow-sequence": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/byte-order-mark-ends-a-root-block-scalar": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/byte-order-mark-line-inside-a-flow-sequence": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/byte-order-mark-on-a-later-prefix-line-is-no-column": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/tab-only-line-in-a-multi-line-quoted-value": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/verbatim-tag-without-a-scheme": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/edit/move-a-value-with-an-escaped-tag": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/edit/set-anchored-scalar-with-a-local-tag-keeps-both": {
+  "native": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types",
+  "pure": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types"
+ },
+ "rt:own/parse/alias-to-a-collection-anchored-inside-a-key": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/bom-comment-after-a-block-mapping": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/bom-comment-after-a-lone-anchor": {
+  "native": "ruamel reads a different value",
+  "pure": "ruamel reads a different value"
+ },
+ "rt:own/parse/bom-lines-after-a-block-sequence": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/end-marker-after-a-byte-order-mark": {
+  "native": "ruamel reads a different value",
+  "pure": "ruamel reads a different value"
+ },
+ "rt:own/parse/mark-line-after-an-empty-block-scalar": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/tab-before-a-marker-is-scalar-text": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/tab-comment-after-an-empty-folded-item": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/tab-only-line-after-a-block-scalar-before-a-document-end-marker": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/tab-only-line-after-a-block-scalar-before-comments-at-end": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/tab-only-line-after-a-comment-that-trails-a-block-scalar": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/parse/tag-escape-of-a-lone-byte-is-kept": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "rt:own/schema/single-float-key-past-the-double-range": {
+  "native": "the limits refuse input that ruamel builds",
+  "pure": "the limits refuse input that ruamel builds"
+ },
+ "safe:own/diagnostics/bare-node-after-a-marked-comment-line-needs-a-marker": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/byte-order-mark-after-a-block-entry-indicator": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/byte-order-mark-before-a-comment-inside-a-flow-sequence": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/byte-order-mark-ends-a-root-block-scalar": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/byte-order-mark-line-inside-a-flow-sequence": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/byte-order-mark-on-a-later-prefix-line-is-no-column": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/tab-only-line-in-a-multi-line-quoted-value": {
+  "native": "ruamel accepts input that YAML 1.2 forbids",
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/edit/move-a-value-with-an-escaped-tag": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/edit/set-anchored-scalar-with-a-local-tag-keeps-both": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/alias-to-a-collection-anchored-inside-a-key": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/bom-comment-after-a-block-mapping": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/bom-comment-after-a-lone-anchor": {
+  "native": "ruamel reads a different value",
+  "pure": "ruamel reads a different value"
+ },
+ "safe:own/parse/bom-lines-after-a-block-sequence": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/end-marker-after-a-byte-order-mark": {
+  "native": "ruamel reads a different value",
+  "pure": "ruamel reads a different value"
+ },
+ "safe:own/parse/mark-line-after-an-empty-block-scalar": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tab-before-a-marker-is-scalar-text": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tab-comment-after-an-empty-folded-item": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tab-only-line-after-a-block-scalar-before-a-document-end-marker": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tab-only-line-after-a-block-scalar-before-comments-at-end": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tab-only-line-after-a-comment-that-trails-a-block-scalar": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/parse/tag-escape-of-a-lone-byte-is-kept": {
+  "native": "ruamel rejects input that YAML 1.2 accepts",
+  "pure": "ruamel rejects input that YAML 1.2 accepts"
+ },
+ "safe:own/schema/single-float-key-past-the-double-range": {
+  "native": "the limits refuse input that ruamel builds",
+  "pure": "the limits refuse input that ruamel builds"
+ },
+ "rt:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/question-mark-before-a-flow-collection": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "rt:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/question-mark-before-a-flow-collection": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "safe:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "pure": "ruamel accepts input that YAML 1.2 forbids"
+ },
+ "above-comment:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "above-comment:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "above-comment:own/diagnostics/question-mark-before-a-flow-collection": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "above-comment:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "above-comment:own/edit/add-after-an-empty-explicit-flow-key": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "above-comment:own/edit/add-to-a-flow-mapping-of-an-empty-explicit-key": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "above-comment:own/edit/push-after-an-empty-explicit-flow-pair": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "above-comment:own/edit/remove-the-member-after-an-empty-explicit-flow-key": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "above-comment:own/edit/set-value-of-an-empty-explicit-flow-key": {
+  "native": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel leaves the comment out; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "eol-comment:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "native": "ruamel fails; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "eol-comment:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "native": "ruamel fails; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "eol-comment:own/diagnostics/question-mark-before-a-flow-collection": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "eol-comment:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "eol-comment:own/edit/add-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "eol-comment:own/edit/add-key-after-a-folded-strip-scalar-ending-in-spaces": {
+  "native": "ruamel writes different data; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel writes different data; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/add-to-a-flow-mapping-of-an-empty-explicit-key": {
+  "native": "ruamel fails; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel fails; oneyaml refuses: the comment would belong to another node"
+ },
+ "eol-comment:own/edit/move-a-literal-with-an-indicator-and-its-line-of-spaces": {
+  "native": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line",
+  "pure": "ruamel does it; oneyaml refuses: a same-line comment on a block scalar's header line"
+ },
+ "eol-comment:own/edit/push-after-an-empty-explicit-flow-pair": {
+  "native": "ruamel fails; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel fails; oneyaml refuses: the comment would belong to another node"
+ },
+ "eol-comment:own/edit/remove-the-member-after-an-empty-explicit-flow-key": {
+  "native": "ruamel fails; oneyaml refuses: the comment would belong to another node",
+  "pure": "ruamel fails; oneyaml refuses: the comment would belong to another node"
+ },
+ "eol-comment:own/edit/set-value-of-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)",
+  "pure": "ruamel does it; oneyaml refuses: no line of the entry ends with its own content (a same-line comment)"
+ },
+ "lc:own/edit/add-after-an-empty-explicit-flow-key": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/edit/add-to-a-flow-mapping-of-an-empty-explicit-key": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/edit/push-after-an-empty-explicit-flow-pair": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/edit/remove-the-member-after-an-empty-explicit-flow-key": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "lc:own/edit/set-value-of-an-empty-explicit-flow-key": {
+  "native": "lc: an empty value is just after its indicator; ruamel points at the next token",
+  "pure": "lc: an empty value is just after its indicator; ruamel points at the next token"
+ },
+ "literal:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/edit/add-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/edit/add-then-move-a-member-below-an-indented-comment": {
+  "native": "ruamel writes different data; oneyaml does it",
+  "pure": "ruamel writes different data; oneyaml does it"
+ },
+ "literal:own/edit/add-to-a-flow-mapping-of-an-empty-explicit-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/edit/push-after-an-empty-explicit-flow-pair": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/edit/remove-the-member-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "literal:own/edit/set-value-of-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/edit/add-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/edit/add-to-a-flow-mapping-of-an-empty-explicit-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/edit/push-after-an-empty-explicit-flow-pair": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/edit/remove-the-member-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "quoted:own/edit/set-value-of-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: the edit at . would not read back as the edited tree"
+ },
+ "start-comment:own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "start-comment:own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "start-comment:own/diagnostics/question-mark-before-a-flow-collection": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "start-comment:own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "native": "ruamel does it; oneyaml refuses: an explicit key indicator needs a space after it"
+ },
+ "start-comment:own/edit/add-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/add-to-a-flow-mapping-of-an-empty-explicit-key": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/push-after-an-empty-explicit-flow-pair": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/remove-the-member-after-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
+ },
+ "start-comment:own/edit/set-value-of-an-empty-explicit-flow-key": {
+  "native": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line",
+  "pure": "ruamel does it; oneyaml refuses: a comment above an entry that does not start its line"
  }
 }

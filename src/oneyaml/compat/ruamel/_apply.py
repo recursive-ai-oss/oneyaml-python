@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 
 from ..._document import _PURE_KEYS, _comment_text, _prepared, _through_pure, _write
 from ..._errors import YAMLError, make_error
-from ..._types import FrozenMapping
+from ..._types import FrozenMapping, Tagged
 from ._emit import style_wrapper, to_plain
 from .comments import CommentedMap, CommentedSeq
 
@@ -126,7 +126,12 @@ def _compare(cv: Any, ov: Any, path: list, sets: list, stack: list, restyled: Ca
     """One paired value: recurse into collections of the same kind, set anything else that
     differs."""
     kc, ko = _coll(cv), _coll(ov)
-    if kc is not None:
+    if type(ov) is Tagged and isinstance(cv, str) and isinstance(ov.value, str):
+        # A plain string put where a tagged one was carries no tag. A document keeps the tag
+        # when a string is set over one, but not when a number is, so set a number first.
+        sets.append(("set", path, 0))
+        sets.append(("set", path, cv))
+    elif kc is not None:
         if kc == ko:
             stack.append((cv, ov, path))
         else:

@@ -1027,5 +1027,155 @@
    "native"
   ],
   "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/bare-node-after-a-marked-comment-line-needs-a-marker": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/byte-order-mark-after-a-block-entry-indicator": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/byte-order-mark-before-a-comment-inside-a-flow-sequence": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/byte-order-mark-line-inside-a-flow-sequence": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/byte-order-mark-on-a-later-prefix-line-is-no-column": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/question-mark-before-a-flow-collection": {
+  "backends": [
+   "native"
+  ],
+  "reason": "the native engine reads a ? directly before a flow collection as an explicit key, which YAML 1.2 does not allow; PyYAML refuses it"
+ },
+ "own/parse/alias-to-a-collection-anchored-inside-a-key": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "a collection as a mapping key: PyYAML refuses it as unhashable; this library reads it as a tuple or read-only mapping"
+ },
+ "own/parse/bom-comment-after-a-block-mapping": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/bom-comment-after-a-lone-anchor": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "a byte order mark before a line is no part of its content; PyYAML reads it, and what follows it, as text"
+ },
+ "own/parse/bom-comment-after-an-empty-value": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/bom-lines-after-a-block-sequence": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/end-marker-after-a-byte-order-mark": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "a byte order mark before a line is no part of its content; PyYAML reads it, and what follows it, as text"
+ },
+ "own/parse/mark-line-after-an-empty-block-scalar": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/tab-before-a-marker-is-scalar-text": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/tab-comment-after-an-empty-folded-item": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/tab-only-line-after-a-block-scalar-before-a-document-end-marker": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/tab-only-line-after-a-block-scalar-before-a-document-start-marker": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/tab-only-line-after-a-block-scalar-before-comments-at-end": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/parse/tab-only-line-after-a-comment-that-trails-a-block-scalar": {
+  "backends": [
+   "pure",
+   "native"
+  ],
+  "reason": "PyYAML rejects input that YAML 1.2 accepts"
+ },
+ "own/diagnostics/question-mark-alone-in-a-flow-mapping": {
+  "backends": [
+   "pure"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/question-mark-alone-in-a-flow-sequence": {
+  "backends": [
+   "pure"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
+ },
+ "own/diagnostics/question-mark-directly-before-a-closing-brace-is-an-error": {
+  "backends": [
+   "pure"
+  ],
+  "reason": "PyYAML accepts input that YAML 1.2 forbids"
  }
 }

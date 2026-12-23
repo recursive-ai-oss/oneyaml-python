@@ -367,6 +367,37 @@ def scalar_header(doc: Doc, r: int) -> tuple[str, int | None]:
     return m.group(3) or "", int(m.group(4)) if m.group(4) else None
 
 
+def moved_block(doc: Doc, r: int, value: str) -> str:
+    """``value``, read from the block scalar at row ``r``, with the text it is written as, for a
+    move to keep. ``value`` itself when that text would not read back as it elsewhere."""
+    text = doc.text
+    st = doc.st[r]
+    old = block_content_indent(doc, r)
+    chomp = scalar_header(doc, r)[0]
+    breaks = len(value) - len(value.rstrip("\n"))
+    # Without its final line break, a scalar at the end of the text reads differently.
+    if old is None or (chomp == "" and breaks != 1) or (chomp == "+" and breaks == 0):
+        return value
+    lines = []
+    j = next_line(text, st)
+    end = scalar_extent(doc, r)
+    while j < end:
+        k = line_end(text, j)
+        line = text[j:k]
+        # A line of spaces shorter than the indentation is an empty line wherever it goes.
+        lines.append(line[old:])
+        j = next_line(text, k)
+    # Blank lines at the end separate the entries, and stay; a kept one is written again from the
+    # value, which may find it already there.
+    while lines and not lines[-1]:
+        lines.pop()
+    moved = W.MovedBlock(value)
+    moved.style = text[st]
+    moved.indicator = text[st + 1 : line_end(text, st)].rstrip(" \t")
+    moved.lines = lines
+    return moved
+
+
 def scalar_extent(doc: Doc, r: int) -> int:
     """The end of a scalar row, a keep block scalar's trailing blank lines included."""
     text = doc.text

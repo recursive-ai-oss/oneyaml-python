@@ -18,7 +18,6 @@ import warnings
 import pytest
 
 import oneyaml
-from oneyaml._pure import events_text
 from oneyaml.compat.ruamel import YAML
 from pyyaml_corpus import scalars
 from ruamel_corpus import (
@@ -202,7 +201,7 @@ def test_conformance_cases_with_inserts_styles_and_comments_differ_from_ruamel_o
             found[f"lc:{cid}"] = how
         # Setting a scalar that an alias points at changes what the alias reads too, which the
         # loaded tree cannot show (plain values do the same): no case for the value edits.
-        aliased = any(e.startswith("=ALI") for e in events_text(text))
+        aliased = any(e.startswith("=ALI") for e in api.events_text(text))
         for name in FEATURES:
             if aliased and name in ("literal", "quoted"):
                 continue
@@ -229,7 +228,8 @@ def test_conformance_cases_with_inserts_styles_and_comments_differ_from_ruamel_o
 def test_pinned_lists_are_explained():
     for name in ("ruamel_differences.json", "ruamel_edit_gaps.json"):
         listed = json.loads((HERE / name).read_text())
-        assert listed
+        # No edit script has a gap left, so that list may be empty.
+        assert listed or name == "ruamel_edit_gaps.json"
         for key, entry in listed.items():
             assert entry and set(entry) <= {"pure", "native"}, key
             assert all(reason.strip() for reason in entry.values()), key

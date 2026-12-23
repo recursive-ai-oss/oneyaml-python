@@ -119,7 +119,14 @@ def _corpus():
 
 
 # Inputs on which the two backends' events differ. Strict: when they agree, the entry has to go.
-ENGINE_DEVIATIONS: list[str] = []
+ENGINE_DEVIATIONS: list[str] = [
+    # The native engine reads a "?" directly before a flow indicator as an explicit key, which
+    # YAML 1.2 does not allow (productions 126 and 142).
+    "own:diagnostics/question-mark-alone-in-a-flow-mapping",
+    "own:diagnostics/question-mark-alone-in-a-flow-sequence",
+    "own:diagnostics/question-mark-before-a-flow-collection",
+    "own:diagnostics/question-mark-directly-before-a-closing-brace-is-an-error",
+]
 CATEGORY_DIFFERENCES: list[str] = []
 KNOWN = {c.replace("own:", "own/cases/", 1) for c in ENGINE_DEVIATIONS} | set(CATEGORY_DIFFERENCES)
 

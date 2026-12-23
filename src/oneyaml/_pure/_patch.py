@@ -14,7 +14,7 @@ from typing import Any
 from .._types import Tagged
 from . import _edit as E
 from . import _tree as T
-from ._tree import K_ALIAS, K_MAP, K_SEQ, Doc
+from ._tree import K_ALIAS, K_MAP, K_SCALAR, K_SEQ, Doc
 
 _SURROGATE = re.compile("[\ud800-\udfff]").search
 _OPS = ("add", "remove", "replace", "move", "copy", "test")
@@ -216,6 +216,12 @@ class Patcher:
             raise E.refuse("refused-alias", "the path goes through an alias")
         self.charge(loc)
         value = T.value_of(doc, loc.row, self.limits, read=T.exact_scalar)
+        r = loc.row
+        if doc.kind[r] == K_SCALAR and doc.sty[r] in "|>":
+            if type(value) is Tagged:
+                value = Tagged(value.tag, E.moved_block(doc, r, value.value))
+            elif type(value) is str:
+                value = E.moved_block(doc, r, value)
         first = loc.key if loc.key >= 0 else loc.row
         E.check_anchors_free(doc, first, loc.row + doc.sz[loc.row], None)
         # both parents mappings, and the destination not above the source: write first, so the

@@ -642,7 +642,9 @@ class _Node:
         key, so a mapping value reads those: ``a: 1  # c`` gives ``"# c"`` for ``doc["a"]`` and
         for a collection under ``a:`` the comment after the colon. A comment directly above the
         first entry of a document belongs to that entry; the document itself reads the
-        comments before ``---`` and those set apart from the content by a blank line.
+        comments before ``---`` and those set apart from the content by a blank line. A comment
+        directly after an entry and indented more than its key or ``-`` belongs to that entry, never
+        to the one below; an entry with no other comment reads it.
 
         Read-only."""
         return self._info()[3]

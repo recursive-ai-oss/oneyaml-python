@@ -806,6 +806,8 @@ def _comment(doc: Doc, loc: E.Loc) -> str | None:
             found = _leading(doc, start)
         if found is None and loc.key >= 0:
             found = _value_leading(doc, loc, block)
+        if found is None:
+            found = _indented_after(doc, loc)
     if found is None and root:
         found = _header(doc, r)
     return found
@@ -1002,9 +1004,10 @@ def _leading(doc: Doc, start: int) -> str | None:
 
 def _leading_lines(doc: Doc, start: int) -> list[tuple[int, str]]:
     """The comment lines directly above the node that starts at ``start``, blank lines between
-    comments allowed. A comment indented deeper than the node, below a deeper block that ends
-    here, closes that block instead. Where the node is the first thing in the document, a blank
-    line ends the comments (what is above it is the document header)."""
+    comments allowed. A comment directly after the entry before and indented more than it stays
+    with that entry; after a blank line, one indented deeper than the node, below a deeper block
+    that ends here, closes that block instead. Where the node is the first thing in the document,
+    a blank line ends the comments (what is above it is the document header)."""
     text = doc.text
     if not E.only_blanks_before(text, start):
         return []
@@ -1023,12 +1026,14 @@ def _leading_lines(doc: Doc, start: int) -> list[tuple[int, str]]:
     a = E.line_start(text, start)
     gap = False
     top = False
+    follows = False  # an entry at this level, or deeper, ends right above
     while True:
         if a <= 0:
             top = True
             break
         pls = E.prev_line(text, a)
         if pls < inside:
+            follows = True
             break
         raw = text[pls:a]
         line = raw.strip(" \t\r\n\ufeff")
@@ -1038,8 +1043,15 @@ def _leading_lines(doc: Doc, start: int) -> list[tuple[int, str]]:
             found.append((line, len(raw) - len(raw.lstrip(" \t")), gap, pls))
         else:
             top = line == "---" or line.startswith(("--- ", "---\t", "%"))
+            follows = not top and len(raw) - len(raw.lstrip(" \t-?\ufeff")) >= column
             break
         a = pls
+    if follows and found:
+        above = text[E.prev_line(text, found[-1][3]) : found[-1][3]]
+        if above.strip(" \t\r\n"):
+            while found and found[-1][1] > column:
+                if found.pop()[2]:
+                    break  # a blank line: what is below it does not follow the entry
     closing = None
     lines = []
     for line, indent, gap_below, at in found:
@@ -1052,6 +1064,38 @@ def _leading_lines(doc: Doc, start: int) -> list[tuple[int, str]]:
     if top:
         lines = [x for x in lines if not x[2]]
     return [(at, line) for at, line, _ in reversed(lines)]
+
+
+def _indented_after(doc: Doc, loc: E.Loc) -> str | None:
+    """The comment lines directly after a block entry that are indented more than its key or
+    its ``-``. Those after a block collection are its footer, which no call reads."""
+    r = loc.row
+    block = doc.kind[r] in (K_MAP, K_SEQ) and doc.sty[r] == "b"
+    if block or loc.parent < 0 or doc.sty[loc.parent] != "b":
+        return None
+    text = doc.text
+    column = E.col(text, C.entry_start(doc, loc))
+    end = doc.en[r]
+    if not (end > 0 and text[end - 1] in "\r\n"):
+        end = E.next_line(text, E.line_end(text, end))
+    lines = []
+    while end < len(text):
+        raw = text[end : E.line_end(text, end)]
+        line = raw.lstrip(" \t")
+        indent = len(raw) - len(line)
+        if not line.startswith("#") or indent <= column:
+            break
+        lines.append(line.rstrip(" \t"))
+        end = E.next_line(text, E.line_end(text, end))
+    # Every comment between a document's last entry and the next "---" heads that document.
+    while end < len(text):
+        line = text[end : E.line_end(text, end)].strip(" \t")
+        if line and not line.startswith("#"):
+            if line == "---" or line.startswith(("--- ", "---\t")):
+                return None
+            break
+        end = E.next_line(text, E.line_end(text, end))
+    return "\n".join(lines) or None
 
 
 def _header(doc: Doc, r: int) -> str | None:

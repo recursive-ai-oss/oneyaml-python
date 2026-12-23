@@ -20,6 +20,9 @@ from ._resolve import KEYWORDS, NUMBER_START, WORD_START
 from ._resolve import number as _number
 
 _YAML = "tag:yaml.org,2002:"
+# Printable ASCII that a tag cannot hold as it is. A "%" stays when it starts an escape that
+# reading leaves in place (of "%" itself, or of a byte above ASCII).
+_TAG_UNSAFE = re.compile(r'[ !"<>\\^`{|}\[\],]|%(?!25|[89A-Fa-f][0-9A-Fa-f])')
 
 # What a plain scalar must not hold or start with.
 _PLAIN_BAD = re.compile(
@@ -85,12 +88,22 @@ def plain_ok(s: str, flow: bool = False, key: bool = False, tagged: bool = False
 
 
 def tag_text(tag: str) -> str:
-    """A tag as it is written in a document."""
+    """A tag as it is written in a document: characters that cannot stand in it are escaped
+    again, because reading had expanded the escapes."""
     if tag.startswith(_YAML):
-        return "!!" + tag[len(_YAML) :]
+        return "!!" + _escape_tag(tag[len(_YAML) :], "")
     if tag.startswith("!"):
-        return tag
-    return "!<" + tag + ">"
+        return "!" + _escape_tag(tag[1:], "")
+    # A comma ends a shorthand tag in flow style, but is kept in the verbatim form.
+    return "!<" + _escape_tag(tag, "!,[]") + ">"
+
+
+def _escape_tag(body: str, more: str) -> str:
+    def escape(m: re.Match) -> str:
+        c = m.group()
+        return c if c in more else f"%{ord(c):02X}"
+
+    return _TAG_UNSAFE.sub(escape, body)
 
 
 def float_text(v: float) -> str:
@@ -365,6 +378,29 @@ def block_styles(hint: str) -> tuple[str, ...]:
     return (">", "|") if hint == ">" else ()
 
 
+class MovedBlock(str):
+    """The string of a block scalar being moved, with its text as written: what follows the
+    ``|`` or ``>`` on the header line, and the content lines without the old indentation."""
+
+    __slots__ = ("indicator", "lines", "style")
+    style: str
+    indicator: str
+    lines: list[str]
+
+    def keeps(self) -> bool:
+        return "+" in self.indicator.split("#")[0]
+
+    def written(self, ci: int, par: int, nl: str) -> tuple[str, int]:
+        """The scalar under a parent at column ``par``, content at ``ci`` unless the header
+        says how deep it is, and the line breaks its value ends with."""
+        digit = next((c for c in self.indicator.split("#")[0] if c in "123456789"), None)
+        if digit:
+            ci = par + int(digit)
+        pad = " " * ci
+        body = "".join(nl + (pad + line if line else "") for line in self.lines)
+        return self.style + self.indicator + body, len(self) - len(self.rstrip("\n"))
+
+
 def block_text(
     v: Any,
     indent: int,
@@ -454,7 +490,21 @@ def block_text(
             out.append(line + " " + (tag + " " if tag else "") + ("{}" if _is_map(x) else "[]"))
             continue
         styles: tuple[str, ...] = ()
-        if type(x) is StyledStr:
+        if type(x) is MovedBlock:
+            # The bytes are kept, unless a line that follows would become part of the value.
+            ci = ind + (step if is_map else 2)
+            last = all(f[1] >= len(f[0]) for f in stack)
+            text, t = x.written(ci, ind, nl)
+            extra = 0
+            if x.keeps():
+                extra = t - following if last else t - 1
+            if last and after is not None and after >= ci:
+                extra = -1
+            if extra >= 0:
+                out.append(line + " " + (tag + " " if tag else "") + text + nl * extra)
+                continue
+            x = str.__str__(x)
+        elif type(x) is StyledStr:
             styles = block_styles(x.hint)
         elif isinstance(x, str) and "\n" in x and not tag:
             styles = ("|",)

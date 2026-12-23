@@ -56,7 +56,10 @@ class Tagged:
         return f"Tagged({self.tag!r}, {self.value!r})"
 
     def __reduce__(self):
-        return (Tagged, tagged_parts(self))
+        if type(self) is Tagged:
+            return (Tagged, tagged_parts(self))
+        args = (type(self), Tagged, *tagged_parts(self))
+        return (_rebuild, args, getattr(self, "__dict__", None) or None)
 
 
 class FrozenMapping(Mapping):
@@ -88,10 +91,8 @@ class FrozenMapping(Mapping):
         return key in self._items
 
     def __eq__(self, other):
-        if isinstance(other, FrozenMapping):
-            return _same(self, other)
         if isinstance(other, Mapping):
-            return dict(self._items) == dict(other.items())
+            return _same(self, other)
         return NotImplemented
 
     def __hash__(self) -> int:
@@ -103,7 +104,10 @@ class FrozenMapping(Mapping):
         return f"FrozenMapping({self._items!r})"
 
     def __reduce__(self):
-        return (FrozenMapping, (frozen_entries(self),))
+        if type(self) is FrozenMapping:
+            return (FrozenMapping, (frozen_entries(self),))
+        args = (type(self), FrozenMapping, frozen_entries(self))
+        return (_rebuild, args, getattr(self, "__dict__", None) or None)
 
 
 class WideFloat(float):
@@ -238,32 +242,41 @@ def _same(a: Any, b: Any) -> bool:
     """Whether two loaded values are equal, compared with an explicit stack.
 
     Keys that are equal have to be compared in full (a mapping finds a key by equality), and a
-    key may nest a few hundred levels; comparing it by recursion through ``__eq__`` would run
-    out of Python frames for a caller that is already deep. Stored hashes settle most unequal
-    pairs at once.
+    key may nest a few hundred levels, a value many more; comparing them by recursion through
+    ``__eq__`` would run out of Python frames. A subclass of ``Tagged`` or ``FrozenMapping`` is
+    compared by what the base class holds. Stored hashes settle most unequal pairs at once.
     """
     work = [(a, b)]
     pop = work.pop
     push = work.append
+    # Pairs of lists and dicts already taken up: one that contains itself would never end.
+    seen: set[tuple[int, int]] = set()
     while work:
         x, y = pop()
         if x is y:
             continue
-        tx = type(x)
-        if tx is Tagged:
-            if type(y) is not Tagged or x.tag != y.tag:
+        tx, ty = type(x), type(y)
+        if tx is ty and tx in _KEY_LEAVES:
+            if x != y:
                 return False
-            hx, hy = x._hash, y._hash
-            if hx is not None and hy is not None and hx != hy:
+        elif issubclass(tx, Tagged) and issubclass(ty, Tagged):
+            xtag, xvalue = tagged_parts(x)
+            ytag, yvalue = tagged_parts(y)
+            if xtag != ytag or _hashes_differ(x, y):
                 return False
-            push((x.value, y.value))
-        elif tx is FrozenMapping:
-            if type(y) is not FrozenMapping:
+            push((xvalue, yvalue))
+        elif (tx is dict and ty is dict) or (
+            (issubclass(tx, FrozenMapping) and issubclass(ty, Mapping))
+            or (issubclass(ty, FrozenMapping) and issubclass(tx, Mapping))
+        ):
+            if tx is dict and ty is dict:
+                if (id(x), id(y)) in seen:
+                    continue
+                seen.add((id(x), id(y)))
+            frozen = issubclass(tx, FrozenMapping) and issubclass(ty, FrozenMapping)
+            if frozen and _hashes_differ(x, y):
                 return False
-            hx, hy = x._hash, y._hash
-            if hx is not None and hy is not None and hx != hy:
-                return False
-            xi, yi = x._items, y._items
+            xi, yi = _entries(x), _entries(y)
             if len(xi) != len(yi):
                 return False
             for key, value in xi.items():
@@ -273,13 +286,40 @@ def _same(a: Any, b: Any) -> bool:
                 if other is _MISSING:
                     return False
                 push((value, other))
-        elif tx is tuple:
-            if type(y) is not tuple or len(x) != len(y):
+        elif (tx is list and ty is list) or (tx is tuple and ty is tuple):
+            if (id(x), id(y)) in seen:
+                continue
+            seen.add((id(x), id(y)))
+            if len(x) != len(y):
                 return False
             work.extend(zip(x, y, strict=True))
         elif x != y:
             return False
     return True
+
+
+def _entries(mapping: Any) -> dict:
+    if type(mapping) is dict:
+        return mapping
+    if issubclass(type(mapping), FrozenMapping):
+        return frozen_entries(mapping)
+    return dict(mapping.items())
+
+
+def _hashes_differ(x: Any, y: Any) -> bool:
+    """Whether the hashes stored in two ``Tagged`` or two ``FrozenMapping`` tell them apart."""
+    base = Tagged if issubclass(type(x), Tagged) else FrozenMapping
+    slot = base.__dict__["_hash"]
+    hx, hy = slot.__get__(x), slot.__get__(y)
+    return hx is not None and hy is not None and hx != hy
+
+
+def _rebuild(cls: type, base: type, *args: Any) -> Any:
+    """A copy or unpickled instance of a subclass, made by the base class's constructor: the
+    subclass may take other arguments, and its own attributes are restored afterwards."""
+    node: Any = object.__new__(cls)
+    base.__init__(node, *args)  # type: ignore[misc]
+    return node
 
 
 class _Budget(ValueError):
