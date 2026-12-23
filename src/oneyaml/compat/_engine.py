@@ -1066,7 +1066,11 @@ class SafeConstructor(BaseConstructor):
 
 
 class FullConstructor(SafeConstructor):
-    """Reads what ``SafeConstructor`` reads; a ``!!python/...`` tag is refused."""
+    """Reads what ``SafeConstructor`` reads, and ``!!python/tuple``; no other ``!!python/...``
+    tag is built."""
+
+    def construct_python_tuple(self, node):
+        return tuple(self.construct_sequence(node))
 
 
 class UnsafeConstructor(FullConstructor):
@@ -1075,6 +1079,8 @@ class UnsafeConstructor(FullConstructor):
 
 class Constructor(SafeConstructor):
     """The same as ``UnsafeConstructor``."""
+
+    construct_python_tuple = FullConstructor.construct_python_tuple
 
 
 _STANDARD_KINDS = (
@@ -1100,6 +1106,8 @@ def _register_standard() -> None:
     for cls in (FullConstructor, UnsafeConstructor, Constructor):
         cls.yaml_constructors = SafeConstructor.yaml_constructors.copy()
         cls.yaml_multi_constructors = {}
+        # What ``dump`` writes for a tuple.
+        cls.add_constructor(_YAML + "python/tuple", cls.construct_python_tuple)
 
 
 _register_standard()

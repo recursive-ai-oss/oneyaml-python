@@ -5,7 +5,8 @@ base-60 numbers, dates), merge keys, the last of a repeated key, ``!!set``/``!!o
 exceptions with marks. What is not kept:
 
 * Nothing is ever constructed by running code. ``Loader``, ``FullLoader`` and ``UnsafeLoader``
-  read the same safe types as ``SafeLoader``; a ``!!python/...`` tag is an error.
+  read the types of ``SafeLoader`` and ``!!python/tuple`` (which ``dump`` writes for a tuple);
+  any other ``!!python/...`` tag is an error.
 * The limits of :class:`oneyaml.Limits` stay on, and merge keys count against the alias budget,
   so a document cannot expand without bound.
 * ``safe_load_all`` reads the whole stream before it yields the first document.
@@ -33,8 +34,8 @@ Where callbacks differ from PyYAML:
 * A mapping key that is a list or a mapping is frozen (tuple, ``FrozenMapping``), not refused.
 * Replacing ``construct_object``, ``construct_sequence`` or ``construct_mapping`` in a subclass
   works, but nested calls through them are limited to 100 levels (a ``limit`` error).
-* ``!!python/...`` tags are never built, whatever the loader; a constructor registered for one
-  by the program is called.
+* Apart from ``!!python/tuple``, ``!!python/...`` tags are never built, whatever the loader;
+  a constructor registered for one by the program is called.
 
 Dumping: ``dump``, ``dump_all``, ``safe_dump`` and ``safe_dump_all`` take every PyYAML keyword
 (``default_flow_style``, ``default_style``, ``canonical``, ``indent``, ``width``,
@@ -58,7 +59,7 @@ from PyYAML, because PyYAML's output there changes the data or cannot be read as
 * ``encoding='utf-16'`` writes one byte order mark; PyYAML repeats it for every write.
 * ``CDumper`` and ``CSafeDumper`` use the layout of ``Dumper`` and ``SafeDumper``, not libyaml's.
 * ``SafeDumper`` refuses ``!!python/...`` objects as PyYAML does; ``Dumper`` writes them as
-  PyYAML does, but this package's loaders will not read them back.
+  PyYAML does; of these, this package's loaders read back only ``!!python/tuple``.
 * Representer callbacks that call back into ``represent_data`` nest at most 100 levels (a
   ``RepresenterError`` with category ``limit``); deeply nested plain values are written without
   recursion.
@@ -171,6 +172,7 @@ __all__ = [
     "safe_load_all",
     "unsafe_load",
     "unsafe_load_all",
+    "warnings",
 ]
 
 # The PyYAML release whose documented behaviour this follows.
@@ -443,7 +445,9 @@ class _LoaderCore:
                     raise
                 # A value the backend could not build (a tag it does not know, a tag that does
                 # not fit) may be one a callback takes over; every other error stands.
-                if mode == 0 or not getattr(exc, "_construct", False):
+                # A tuple is the one tag of a standard loader that the backend does not build.
+                nodes_may = mode or _PYTHON_TUPLE in type(self).yaml_constructors
+                if not nodes_may or not getattr(exc, "_construct", False):
                     raise _convert(exc, self.name) from None
         return self._read_nodes(multi, parsed)
 
@@ -533,11 +537,11 @@ class SafeLoader(_LoaderCore, SafeConstructor, Resolver):
 
 
 class FullLoader(_LoaderCore, FullConstructor, Resolver):
-    """Reads the same types as ``SafeLoader``; ``!!python/...`` tags are refused."""
+    """Reads the types of ``SafeLoader``, and ``!!python/tuple``."""
 
 
 class UnsafeLoader(_LoaderCore, UnsafeConstructor, Resolver):
-    """Kept for its name. It builds nothing by running code: ``!!python/...`` tags are refused."""
+    """Kept for its name. It builds nothing by running code: the types of ``FullLoader``."""
 
 
 class Loader(_LoaderCore, Constructor, Resolver):
@@ -570,6 +574,10 @@ def _copy_resolvers(table: dict) -> dict:
     return {k: v[:] for k, v in table.items()}
 
 
+_PYTHON_TUPLE = "tag:yaml.org,2002:python/tuple"
+# The constructors with which ``FullLoader``, ``Loader`` and ``UnsafeLoader`` start.
+_WITH_TUPLE = dict(FullLoader.yaml_constructors)
+
 _STANDARD = {
     "yaml11": (
         dict(SafeLoader.yaml_constructors),
@@ -597,7 +605,7 @@ def _mode(cls: type) -> int:
     ):
         return 2
     own = cls.yaml_constructors
-    if own == constructors and not cls.yaml_multi_constructors:
+    if own in (constructors, _WITH_TUPLE) and not cls.yaml_multi_constructors:
         return 0
     if cls._schema == "text":
         return 2
@@ -610,6 +618,11 @@ def _mode(cls: type) -> int:
 
 
 # ---- functions ---------------------------------------------------------------------------------
+
+
+def warnings(settings: Any = None) -> Any:
+    """PyYAML's, which does nothing: ``{}`` without ``settings``, else ``None``."""
+    return {} if settings is None else None
 
 
 def load(stream: Any, Loader: Any) -> Any:  # noqa: N803 (PyYAML's own parameter name)
@@ -895,3 +908,22 @@ representer = _namespace(
 )
 emitter = _namespace("emitter", Emitter=Emitter, EmitterError=EmitterError)
 serializer = _namespace("serializer", Serializer=Serializer, SerializerError=SerializerError)
+# The other modules programs import from. There are no scanner or event objects here, so
+# ``events`` and ``tokens`` are empty: importing one of PyYAML's classes from them fails.
+reader = _namespace("reader", ReaderError=ReaderError)
+scanner = _namespace("scanner", ScannerError=ScannerError)
+parser = _namespace("parser", ParserError=ParserError)
+composer = _namespace("composer", ComposerError=ComposerError)
+events = _namespace("events")
+tokens = _namespace("tokens")
+cyaml = _namespace(
+    "cyaml",
+    CBaseLoader=CBaseLoader,
+    CSafeLoader=CSafeLoader,
+    CFullLoader=CFullLoader,
+    CUnsafeLoader=CUnsafeLoader,
+    CLoader=CLoader,
+    CBaseDumper=CBaseDumper,
+    CSafeDumper=CSafeDumper,
+    CDumper=CDumper,
+)

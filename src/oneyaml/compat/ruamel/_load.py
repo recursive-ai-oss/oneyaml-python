@@ -7,16 +7,19 @@ recursion limit.
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Any
 
 from ..._errors import make_error
 from ..._hashes import MESSAGE, colliding_key
 from ..._limits import _NONE
+from ..._pure._decode import decode
 from ..._types import Tagged
 from ..._yaml11 import Reject, timestamp
-from .comments import CommentedMap, CommentedSeq, _Source
+from .comments import CommentedMap, CommentedSeq, MergedMap, _Source
 from .error import ConstructorError
+from .timestamp import stamp
 
 # ruamel reads these plain scalars as numbers and dates although the Core schema calls them
 # text: digits grouped with "_", signed hex, and 0b binary, and YAML 1.1 timestamps.
@@ -131,6 +134,8 @@ def fix_scalars(plain: Any, handle: Any, d: int, digits_cap: int, types: bool = 
             if t is str:
                 new = _convert(v, digits_cap)
                 if new is not None:
+                    if not types and isinstance(new, datetime.datetime):
+                        new = stamp(new, v)
                     tok = k if step is None else str(k)
                     try:
                         info = handle.info(d, [*path, tok])
@@ -162,6 +167,20 @@ def _convert(text: str, digits_cap: int) -> Any:
     if "_" in text or head[:2] == "0b" or head[1:3] in ("0x", "0o", "0b"):
         return _number(text, digits_cap)
     return None
+
+
+def misread(text: str) -> bool:
+    """True when ruamel.yaml would not read ``text``, written plain, as this string."""
+    if text in ("<<", "="):
+        return True
+    if len(text) < 3:
+        return False
+    if len(text) >= 8 and text[4] == "-" and text[:4].isdigit():
+        return _STAMP.match(text) is not None
+    head = text[:3].lower()
+    if "_" not in text and head[:2] != "0b" and head[1:3] not in ("0x", "0o", "0b"):
+        return False
+    return _INT.match(text) is not None or _FLOAT.match(text) is not None
 
 
 def merge_keys(plain: Any, cap: int | None = None) -> Any:
@@ -237,6 +256,27 @@ def _sources(value: Any) -> list[dict]:
     raise ConstructorError("expected a mapping or list of mappings for merging", category="syntax")
 
 
+def _merges(value: Any) -> bool:
+    if type(value) is dict:
+        return True
+    return type(value) is list and all(type(v) is dict for v in value)
+
+
+_QUOTED_MERGE = re.compile(r""""<<"|'<<'""")
+
+
+def _unmerge_quoted(merging: list[MergedMap], raw: Any) -> None:
+    """A key written ``"<<"`` is text, not a merge: take those mappings back to plain ones."""
+    text = decode(raw)
+    if _QUOTED_MERGE.search(text) is None:
+        return
+    lines = re.split("\r\n|\r|\n", text.removeprefix("\ufeff"))
+    for node in merging:
+        line, col = node.lc.key("<<")
+        if lines[line][col : col + 1] in ('"', "'"):
+            node.__class__ = CommentedMap
+
+
 def bind(plain: Any, src: _Source, d: int) -> Any:
     """``plain`` with every dict and list made a CommentedMap/CommentedSeq tied to ``src``.
     A collection that is reached twice (an alias) stays one object."""
@@ -247,11 +287,19 @@ def bind(plain: Any, src: _Source, d: int) -> Any:
     new_map, new_seq = CommentedMap, CommentedSeq
 
     def shell(node: Any) -> Any:
-        c = new_map(node) if type(node) is dict else new_seq(node)
+        if type(node) is dict:
+            if "<<" in node and _merges(node["<<"]):
+                c = MergedMap(node)
+                merging.append(c)
+            else:
+                c = new_map(node)
+        else:
+            c = new_seq(node)
         c._src = src
         made[id(node)] = c
         return c
 
+    merging: list[MergedMap] = []
     root = shell(plain)
     root._d = d
     stack = [(plain, root)]
@@ -277,4 +325,6 @@ def bind(plain: Any, src: _Source, d: int) -> Any:
                         c._at = (new, i)
                         stack.append((v, c))
                     list.__setitem__(new, i, c)
+    if merging:
+        _unmerge_quoted(merging, src.raw)
     return root

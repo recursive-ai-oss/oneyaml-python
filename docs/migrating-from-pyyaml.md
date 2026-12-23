@@ -91,9 +91,10 @@ print(yaml.safe_load("origin: !point {x: 0, y: 0}\n"))
 
 ### Safety
 
-- **No tag runs code on its own.** `Loader`, `FullLoader` and `UnsafeLoader` read
-  the same safe types as `SafeLoader`, and a `!!python/...` tag is a `ConstructorError`. A
-  constructor your program registers for such a tag is still called.
+- **No tag runs code on its own.** `Loader`, `FullLoader` and `UnsafeLoader` read the types of
+  `SafeLoader` and `!!python/tuple`, which `dump` writes for a tuple; any other `!!python/...`
+  tag is a `ConstructorError`. A constructor your program registers for such a tag is still
+  called. Tuples nested more than 100 deep are a `limit` error.
 - **Limits stay on.** The limits of [`oneyaml.Limits`](guide.md#limits-and-untrusted-input)
   apply, and merge keys count against the alias budget, so a document cannot expand without
   bound. A document that goes past a limit raises a `YAMLError` whose `category` is `limit`.
@@ -114,7 +115,9 @@ ConstructorError
 ### Loading
 
 - `scan`, `parse`, `emit` and `serialize`, PyYAML's token and event functions, are not
-  provided.
+  provided. The modules `reader`, `scanner`, `parser`, `composer` and `cyaml` exist with their
+  error and C-named classes, so `from oneyaml.compat.pyyaml.scanner import ScannerError`
+  works; `events` and `tokens` are empty.
 - `safe_load_all` and `load_all` read the whole stream before they yield the first document.
 - With two `<<` keys in one mapping, both are merged; PyYAML keeps only the last one.
 - A `<<` with a value that cannot be merged is an error even when a later `<<` follows; PyYAML
@@ -164,8 +167,8 @@ else:
   reader accepts the directive.
 - `encoding='utf-16'` writes one byte order mark, where PyYAML repeats it on every write.
 - `CDumper` and `CSafeDumper` use the layout of `Dumper` and `SafeDumper`, not libyaml's.
-- `Dumper` writes `!!python/...` objects as PyYAML does, but no loader of this package reads them
-  back.
+- `Dumper` writes `!!python/...` objects as PyYAML does; of these, the loaders of this package
+  read back only `!!python/tuple`.
 
 ## Moving to the oneyaml API
 

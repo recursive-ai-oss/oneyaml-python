@@ -14,13 +14,15 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
+from datetime import date, datetime
 from typing import Any, NamedTuple
 
 from ..._document import _PURE_KEYS, _comment_text, _prepared, _through_pure, _write
 from ..._errors import YAMLError, make_error
 from ..._types import FrozenMapping, Tagged
 from ._emit import style_wrapper, to_plain
-from .comments import CommentedMap, CommentedSeq
+from .comments import CommentedMap, CommentedSeq, own
+from .timestamp import written
 
 _MISSING = object()
 
@@ -37,16 +39,23 @@ def _kind(v: Any) -> str:
         return "f"
     if isinstance(v, str):
         return "s"
+    if isinstance(v, datetime):
+        return "t"
+    if isinstance(v, date):
+        return "d"
     return type(v).__name__
 
 
 def same_scalar(a: Any, b: Any) -> bool:
     if a is b:
         return True
-    if _kind(a) != _kind(b):
+    kind = _kind(a)
+    if kind != _kind(b):
         return False
+    if kind == "t":
+        return written(a) == written(b)  # equal instants may be written differently
     if a == b:
-        return True
+        return kind != "f" or a != 0 or str(a) == str(b)  # 0.0 and -0.0
     return a != a and b != b  # two NaNs
 
 
@@ -143,6 +152,7 @@ def _compare(cv: Any, ov: Any, path: list, sets: list, stack: list, restyled: Ca
 def _map(
     c: Mapping, o: dict, path: list, sets: list, ops: list, stack: list, restyled: Callable
 ) -> None:
+    c = own(c)
     ckeys = list(c)
     okeys = list(o)
     if ckeys == okeys:
@@ -255,11 +265,12 @@ class _Same:
             fr = stack[-1]
             x, y, kids = fr
             if kids is None:
-                if len(x) != len(y) or (ka_ := _coll(x)) != _coll(y):
+                if len(own(x)) != len(own(y)) or (ka_ := _coll(x)) != _coll(y):
                     memo[(id(x), id(y))] = False
                     stack.pop()
                     continue
                 if ka_ == "m":
+                    x, y = own(x), own(y)
                     if list(x) != list(y):
                         memo[(id(x), id(y))] = False
                         stack.pop()
@@ -372,7 +383,7 @@ def write_comments(core: Any, d: int, root: Any) -> int:
         if x is not None and x.pending():
             pending.append(_read_comments(node, path, x))
         if isinstance(node, dict):
-            inner: Any = [(v, k) for k, v in node.items()]
+            inner: Any = [(v, k) for k, v in own(node).items()]
         else:
             inner = [(v, str(i)) for i, v in enumerate(node)]
         stack.extend(
@@ -408,6 +419,7 @@ def _read_comments(node: Any, path: list, x: Any) -> _Comments:
     """Read all that is needed of the tree. Its containers and keys may be subclasses whose
     methods run any code, so this happens before the document lock is taken."""
     is_map = isinstance(node, dict)
+    node = own(node)
     keys = list(node) if is_map else list(range(len(node)))
     where = {k: i for i, k in enumerate(keys)}
     before = [(where[key], _lines(lines)) for key, lines in x.before.items() if key in where]
@@ -419,7 +431,7 @@ def _read_comments(node: Any, path: list, x: Any) -> _Comments:
         value = node[keys[i]]
         first: Any = _NO_ENTRY
         if isinstance(value, (dict, list)) and value:
-            first = next(iter(value)) if isinstance(value, dict) else "0"
+            first = next(iter(own(value))) if isinstance(value, dict) else "0"
         label = repr(key) if i + 1 == len(keys) else ""
         after.append((i, first, label, _lines(lines)))
     eol = [(where[k], _comment_text(t, "a comment")) for k, t in x.eol.items() if k in where]

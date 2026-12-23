@@ -29,6 +29,7 @@ from ..._styles import Flow
 from ..._types import Tagged
 from ._apply import _Same, aligned, in_order, same_scalar
 from ._emit import _flow_leaf, to_plain
+from .comments import own
 from .scalarstring import ScalarString
 
 _GONE = object()  # no place in the tree corresponds to this one
@@ -124,6 +125,7 @@ def _places(rows: Any, orig: Any, cur: Any, same: Any) -> dict[int, _Place]:
         kids: list[tuple] = []
         if kind == T.K_MAP:
             keys = list(o)
+            c = own(c) if isinstance(c, Mapping) else c
             stable = in_order(keys, list(c)) if isinstance(c, Mapping) else set()
             for (kr, vr), k in zip(E.members(rows, r), keys, strict=True):
                 entry = [*path, k]
@@ -279,6 +281,7 @@ def asked_anchors(root: Any) -> list[tuple[list, str, bool]]:
         if name is not None:
             asked.append((path, node, name, always))
         if isinstance(node, dict):
+            node = own(node)
             for k in node:
                 if isinstance(k, ScalarString) and k.anchor is not None and k.always_dump:
                     raise make_error("an anchor cannot be written on a mapping key")

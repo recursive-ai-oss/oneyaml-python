@@ -13,11 +13,13 @@ as it was read.
 
 from __future__ import annotations
 
+from collections.abc import ItemsView, KeysView, ValuesView
 from copy import deepcopy
 from threading import Lock
 from typing import Any
 
 from ..._document import parse
+from ..._errors import EditError
 from .scalarstring import check_anchor_name
 
 __all__ = ["CommentedMap", "CommentedSeq", "LineCol"]
@@ -326,14 +328,14 @@ class CommentedMap(_Mixin, dict):
     # -- copies
 
     def copy(self) -> CommentedMap:
-        new = CommentedMap(self)
+        new = type(self)(dict.items(self))
         new._x = self._x
         return new
 
     __copy__ = copy
 
     def __deepcopy__(self, memo: dict) -> CommentedMap:
-        new = CommentedMap()
+        new = type(self)()
         memo[id(self)] = new
         for k, v in dict.items(self):
             dict.__setitem__(new, deepcopy(k, memo), deepcopy(v, memo))
@@ -347,6 +349,157 @@ class CommentedMap(_Mixin, dict):
 
     def __reduce__(self) -> Any:
         return (CommentedMap, (dict(self),))
+
+
+class MergedMap(CommentedMap):
+    """A mapping whose text has a ``<<`` merge key. Keys that come through the merge are read
+    through it, after its own, as in ruamel.yaml. The ``dict`` itself holds only what is written
+    in the file (its own entries and ``<<``), so a write never copies the merged entries in.
+
+    The merged keys are looked up in the merged mappings as they are now."""
+
+    __slots__ = ()
+
+    def _find(self, key: Any) -> tuple[bool, Any]:
+        if key != "<<":
+            for source in _merged(self):
+                if dict.__contains__(source, key):
+                    return True, dict.__getitem__(source, key)
+        return False, None
+
+    def _view(self) -> dict:
+        out: dict = {}
+        for source in _merged(self):
+            for key, value in dict.items(source):
+                if key != "<<":
+                    out.setdefault(key, value)
+        return out
+
+    def __getitem__(self, key: Any) -> Any:
+        found, value = self._find(key)
+        if not found:
+            raise KeyError(key)
+        return value
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        found, value = self._find(key)
+        return value if found else default
+
+    def __contains__(self, key: object) -> bool:
+        return self._find(key)[0]
+
+    def __iter__(self) -> Any:
+        return iter(self._view())
+
+    def __reversed__(self) -> Any:
+        return reversed(self._view())
+
+    def __len__(self) -> int:
+        return len(self._view())
+
+    def keys(self) -> Any:
+        return KeysView(self)
+
+    def values(self) -> Any:
+        return ValuesView(self)
+
+    def items(self) -> Any:
+        return ItemsView(self)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, dict):
+            return NotImplemented
+        return self._view() == (other._view() if isinstance(other, MergedMap) else other)
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return repr(self._view())
+
+    def __or__(self, other: Any) -> Any:
+        return self._view() | other
+
+    def __ror__(self, other: Any) -> Any:
+        return other | self._view()
+
+    # -- writes change the mapping's own entries; a merged entry belongs to the mapping it is in
+
+    def _own_or_refuse(self, key: Any) -> bool:
+        """True when ``key`` is written here; a key that only comes through ``<<`` cannot be
+        taken out here, and saying so beats a removal that the file would not show."""
+        if key != "<<" and dict.__contains__(self, key):
+            return True
+        if self._find(key)[0]:
+            raise EditError(
+                f"the key {key!r} comes through '<<' and cannot be removed from this mapping; "
+                "remove it from the mapping it is merged from",
+                category="refused-alias",
+            )
+        return False
+
+    def __delitem__(self, key: Any) -> None:
+        if not self._own_or_refuse(key):
+            raise KeyError(key)
+        CommentedMap.__delitem__(self, key)
+
+    def pop(self, key: Any, *default: Any) -> Any:
+        if self._own_or_refuse(key):
+            return CommentedMap.pop(self, key)
+        return dict.pop({}, key, *default)
+
+    def popitem(self) -> tuple[Any, Any]:
+        view = self._view()
+        if not view:
+            raise KeyError("popitem(): dictionary is empty")
+        key = next(reversed(view))
+        return key, self.pop(key)
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        found, value = self._find(key)
+        if found:
+            return value
+        CommentedMap.__setitem__(self, key, default)
+        return default
+
+    def clear(self) -> None:
+        """Remove the mapping's own entries; ``<<`` and what comes through it stay."""
+        for key in [k for k in dict.keys(self) if k != "<<"]:
+            CommentedMap.__delitem__(self, key)
+
+    def update_key_value(self, key: Any) -> None:
+        if key != "<<" and dict.__contains__(self, key):
+            CommentedMap.update_key_value(self, key)
+
+    def __reduce__(self) -> Any:
+        return (MergedMap, (dict(dict.items(self)),))
+
+
+def _merged(node: MergedMap) -> Any:
+    """``node`` and every mapping it merges from, nearest first; each one once, so a mapping
+    that merges itself ends. No recursion: a chain of merges may be long."""
+    seen: set[int] = set()
+    stack: list[Any] = [node]
+    while stack:
+        source = stack.pop()
+        if id(source) in seen:
+            continue
+        seen.add(id(source))
+        yield source
+        if isinstance(source, MergedMap):
+            merge = dict.get(source, "<<")
+            if isinstance(merge, dict):
+                stack.append(merge)
+            elif isinstance(merge, list):
+                stack.extend(m for m in reversed(merge) if isinstance(m, dict))
+
+
+def own(node: Any) -> Any:
+    """What the file holds for ``node``, for the code that writes it."""
+    return dict(dict.items(node)) if isinstance(node, MergedMap) else node
 
 
 class CommentedSeq(_Mixin, list):

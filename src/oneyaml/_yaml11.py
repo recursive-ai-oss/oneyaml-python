@@ -264,7 +264,7 @@ def construct(tag: str, value: Any, cap: int | None = None) -> Any:
             return _pairs(tag, value, "while constructing pairs")
         if kind.startswith("python/"):
             raise Reject(
-                f"the tag {tag} would run Python code and is never built; "
+                f"the tag {tag} asks for a Python object, which this loader does not build; "
                 "remove the tag or load the file with a loader of your own"
             )
     elif tag == "!":

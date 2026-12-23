@@ -104,21 +104,28 @@ From ruamel.yaml 0.19.1; the module's differential tests compare it with that re
 
 ### Values
 
-- A round-trip load returns plain `str`, `int` and `float`, not `ScalarInt`, `ScalarFloat`,
-  `TimeStamp` or `LiteralScalarString`: the document already remembers how each value was
-  written. `preserve_quotes` is accepted, and is always on in effect.
+- A round-trip load returns plain `str`, `int` and `float`, not `ScalarInt`, `ScalarFloat` or
+  `LiteralScalarString`: the document already remembers how each value was written. A date
+  with a time is a `TimeStamp`, and is written as ruamel.yaml writes it. `preserve_quotes` is
+  accepted, and is always on in effect.
 - A value set in a loaded document takes the style of the value it replaces, or of its
   neighbours, unless a style type such as `LiteralScalarString`, or `fa.set_flow_style()` on a
   new collection, asks for another. A loaded string is a plain `str`, so it asks for none.
-- `<<` merge keys are applied with `typ="safe"`, and left as an ordinary key in round-trip mode,
-  where the merged keys are not visible through the mapping.
+- `<<` merge keys are applied with `typ="safe"`. In round-trip mode the merged keys are read
+  through the mapping, as in ruamel.yaml, and the file keeps its `<<`. Three things differ:
+  the merged keys are those the merged mappings hold now, so a change to one shows through;
+  removing a key that only comes through `<<` (`del`, `pop`, `popitem`) raises a
+  `oneyaml.EditError`, where ruamel.yaml drops it from the mapping but not from the file; and
+  `merge`, `add_yaml_merge` and `non_merged_items` are not provided. A copy of such a mapping
+  placed elsewhere keeps `<<`, with what it merges written out where ruamel.yaml writes an
+  alias.
 - `!!set`, `!!omap` and `!!pairs` become a `set`, a `dict` and a list of pairs with `typ="safe"`;
   round-trip mode reads them, and any other tagged node, as `oneyaml.Tagged`.
 - Timestamp fractions are cut at microseconds, not rounded.
 - Plain scalars that ruamel.yaml's resolver half-matches (`1__0`, `1_`, `._5`, `2001-02-30`) are
   strings; ruamel.yaml reads some as numbers and fails on others.
 - A string that ruamel.yaml would read as a number or a date (`2024-05-01`, `1_000`), set into a
-  loaded document, is written by oneyaml's own rules.
+  loaded document, is quoted, so that it is read back as a string.
 - Input is read as YAML 1.2 by oneyaml's parser, so some text that ruamel.yaml refuses is read,
   and some that it reads is an error.
 
@@ -155,6 +162,13 @@ From ruamel.yaml 0.19.1; the module's differential tests compare it with that re
 ### Not provided
 
 - `width` is accepted and ignored: lines are not wrapped.
+- A setting that would change nothing raises `NotImplementedError` when it is set:
+  `default_style`, `canonical`, `allow_unicode=False`, `line_break` other than `"\n"`,
+  `top_level_colon_align`, `prefix_colon`, `boolean_representation`, `tags`, `old_indent`,
+  `compact_seq_seq` or `compact_seq_map` set to `False`,
+  `brace_single_entry_mapping_in_flow_sequence`, `version` other than 1.2 (input is always read
+  as YAML 1.2), the classes `Reader` to `Representer`, and `plug_ins`.
+- `indent()` shapes data written from scratch; a loaded document keeps its own layout.
 - `representer` and `constructor` hooks, `register_class`, and the scanner, parser and emitter
   calls (`scan`, `parse`, `compose`, `emit`, `serialize`) are not provided, and say so when used.
 - `load_all` reads the whole stream before it yields the first document.

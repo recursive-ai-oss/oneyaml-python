@@ -87,7 +87,8 @@ def prepare(value: Any, limits: Any) -> Prepared:
         if have_x:
             have_x = False
             t = type(x)
-            if t is str:
+            # A str that says how it is written (a merge key kept plain) stays what it is.
+            if t is str or t is StyledStr:
                 _check_text(x)
                 done, done_n, done_b = x, 1, _utf8_len(x)
             elif t is int or t is float or t is bool or x is None:

@@ -719,7 +719,7 @@ def test_dates_and_other_scalars_are_written():
     data = {"d": datetime.date(2024, 5, 1), "t": datetime.datetime(2024, 5, 1, 12, 30, 5),
             "b": b"\x00\x01", "big": 10**30, "inf": float("inf"), "nan": float("nan")}  # fmt: skip
     out = dump(YAML(typ="safe"), data)
-    assert "d: 2024-05-01," in out and "t: 2024-05-01 12:30:05," in out
+    assert "d: 2024-05-01," in out and "t: 2024-05-01 12:30:05}" in out
     back = oneyaml.loads(out)
     assert back["b"] == b"\x00\x01" and back["big"] == 10**30 and back["inf"] == float("inf")
 

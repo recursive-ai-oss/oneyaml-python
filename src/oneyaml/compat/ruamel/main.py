@@ -27,14 +27,16 @@ How a dump decides what to write (round-trip mode):
 Where this differs from ruamel.yaml 0.19.1 (intended; the differential test pins the list):
 
 * A round-trip load returns plain ``str``, ``int`` and ``float`` values: there are no
-  ``ScalarInt``/``ScalarFloat``/``TimeStamp``/``LiteralScalarString`` wrappers, because the
-  document already remembers how each value was written. ``preserve_quotes`` is accepted and
-  always on in effect. A value set in a loaded document gets the style of its neighbours,
-  unless a style type such as ``LiteralScalarString`` or ``fa.set_flow_style()`` asks for one.
-* ``<<`` merge keys are applied in ``typ="safe"`` and left as an ordinary key in round-trip
-  mode, where the merged keys are not visible through the mapping. ``!!set``, ``!!omap`` and
-  ``!!pairs`` become a set, a dict and a list of pairs in ``typ="safe"``; round-trip mode
-  reads them as ``oneyaml.Tagged``. Timestamp fractions are cut at microseconds, not rounded.
+  ``ScalarInt``/``ScalarFloat``/``LiteralScalarString`` wrappers, because the document already
+  remembers how each value was written. A date with a time is a ``TimeStamp``.
+  ``preserve_quotes`` is accepted and always on in effect. A value set in a loaded document gets
+  the style of its neighbours, unless a style type such as ``LiteralScalarString`` or
+  ``fa.set_flow_style()`` asks for one.
+* ``<<`` merge keys are applied in ``typ="safe"``; in round-trip mode the merged keys are read
+  through the mapping, and removing one that only comes through ``<<`` raises. ``!!set``,
+  ``!!omap`` and ``!!pairs`` become a set, a dict and a list of pairs in ``typ="safe"``;
+  round-trip mode reads them as ``oneyaml.Tagged``. Timestamp fractions are cut at
+  microseconds, not rounded.
 * Plain scalars that ruamel's resolver half-matches (``1__0``, ``1_``, ``._5``, ``2001-02-30``)
   are text here; ruamel reads some as numbers and fails on others with a ``ValueError``.
 * A document whose root is a scalar, or that is empty, has nothing to remember its text by (the
@@ -52,12 +54,13 @@ Where this differs from ruamel.yaml 0.19.1 (intended; the differential test pins
 * Limits (depth, alias expansion, sizes) are on; ``max_depth`` can only lower them, and
   ``YAML().limits`` takes a :class:`oneyaml.Limits`. Duplicate keys are an error;
   ``allow_duplicate_keys=True`` is not supported.
-* ``width`` is accepted and ignored (no wrapping); ``representer``/``constructor`` hooks,
+* ``width`` is accepted and ignored (no wrapping); a setting that would change nothing raises
+  ``NotImplementedError``; ``representer``/``constructor`` hooks,
   ``register_class`` and the scanner/parser/emitter access (``scan``, ``parse``, ``compose``,
   ``emit``, ``serialize``) are not provided and say so when used.
 * ``load_all`` reads the whole stream before yielding the first document.
 * Strings that ruamel's resolver would read as a number or date (``2024-05-01``, ``1_000``) are
-  written by the library's own rules when set into a loaded document.
+  quoted when set into a loaded document.
 """
 
 from __future__ import annotations
@@ -70,7 +73,7 @@ from typing import Any
 from ... import Limits, YAMLError, _api, parse
 from ..._limits import _NONE
 from ..._pure._decode import decode
-from . import _anchors, _apply, _emit, _load
+from . import _anchors, _apply, _emit, _load, _options
 from .comments import _Source
 from .error import ComposerError, ConstructorError, convert
 
@@ -87,6 +90,12 @@ class _Plug:
 
     def __init__(self, name: str) -> None:
         self.__dict__["_name"] = name
+
+    def __setattr__(self, attr: str, value: Any) -> None:
+        # Aliases are never written for an object held twice, so this asks for nothing.
+        if attr != "ignore_aliases":
+            raise NotImplementedError(f"YAML().{self._name}.{attr} is not provided")
+        object.__setattr__(self, attr, value)
 
     def __getattr__(self, attr: str) -> Any:
         if attr.startswith("add_") or attr.startswith("represent") or attr.startswith("construct"):
@@ -146,6 +155,8 @@ class YAML:
         if not isinstance(typ, str) or typ not in _TYPES:
             raise NotImplementedError(f"typ={typ!r} is not provided; use rt, safe, base or unsafe")
         self.typ = "safe" if typ == "full" else typ
+        if plug_ins:
+            raise NotImplementedError("plug_ins are not supported by oneyaml.compat.ruamel")
         self.pure = pure
         self._output = output
         self.plug_ins = plug_ins
@@ -176,6 +187,10 @@ class YAML:
         self.representer = _Plug("representer")
         self.constructor = _Plug("constructor")
         self.resolver = _Plug("resolver")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        _options.check_setting(name, value)
+        object.__setattr__(self, name, value)
 
     # -- settings
 
@@ -324,6 +339,8 @@ class YAML:
         if write is None:
             raise TypeError(f"expected a path or a file, not {type(stream).__name__}")
         if _is_binary(stream):
+            if self.encoding.lower() not in ("utf-8", "utf8"):
+                raw = None  # another encoding was asked for than the stream was read in
             write(raw if raw is not None else text.encode(self.encoding))
         else:
             write(text)
@@ -347,7 +364,13 @@ class YAML:
         if self.typ == "rt" and docs:
             edited = self._edit_loaded(docs)
             if edited is not None:
-                return edited
+                marks = self.explicit_start, self.explicit_end, self.version
+                if not any(marks):
+                    return edited
+                text = _options.with_markers(edited[0], *map(bool, marks))
+                return text, edited[1] if text == edited[0] else None
+        if self.typ == "safe" and self.sort_base_mapping_type_on_output is not False:
+            docs = [_options.key_sorted(d) for d in docs]
         lay = self._layout()
         if (
             len(docs) == 1

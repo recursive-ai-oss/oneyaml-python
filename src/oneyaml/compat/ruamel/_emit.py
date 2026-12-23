@@ -17,8 +17,20 @@ from collections.abc import Mapping
 from typing import Any
 
 from ... import Tagged, dumps
-from ..._styles import Block, DoubleQuoted, Flow, Folded, Literal, Plain, SingleQuoted
+from ..._styles import (
+    Block,
+    DoubleQuoted,
+    Flow,
+    Folded,
+    Literal,
+    Plain,
+    SingleQuoted,
+    StyledStr,
+    styled,
+)
 from ..._types import FrozenMapping, WideFloat
+from ._load import misread
+from .comments import MergedMap, own
 from .error import RepresenterError
 from .scalarstring import (
     DoubleQuotedScalarString,
@@ -28,6 +40,7 @@ from .scalarstring import (
     ScalarString,
     SingleQuotedScalarString,
 )
+from .timestamp import written
 
 _END = object()
 _SCALAR_TYPES = (str, int, float, bool, type(None))
@@ -113,7 +126,7 @@ def to_plain(value: Any, styled: bool = False) -> Any:
         path.add(id(src))
         is_map = isinstance(src, Mapping)
         new: Any = {} if is_map else []
-        stack.append((src, new, iter(src.items() if is_map else src), is_map))
+        stack.append((src, new, iter(_items(src) if is_map else src), is_map))
         x = getattr(src, "_x", None) if styled else None
         if x is None or x.flow is None:
             return new
@@ -164,7 +177,20 @@ def style_wrapper(v: Any) -> Any:
 
 def _styled_leaf(v: Any) -> Any:
     wrapper = style_wrapper(v)
-    return _leaf(v) if wrapper is None else wrapper(v)
+    if wrapper is not None:
+        return wrapper(v)
+    # Set into a loaded document: quoted, so that it is read back as the string it is.
+    if type(v) is str and misread(v):
+        return SingleQuoted(v)
+    return _leaf(v)
+
+
+def _items(src: Any) -> Any:
+    """The entries of a mapping as they are written."""
+    if isinstance(src, MergedMap):
+        # The merge key stays a merge key: without this, an edit would quote "<<".
+        return [(styled(k, ":") if k == "<<" else k, v) for k, v in dict.items(src)]
+    return src.items()
 
 
 def to_plain_key(k: Any) -> Any:
@@ -181,9 +207,9 @@ def _leaf(v: Any) -> Any:
     if v is None or isinstance(v, _SCALARS):
         return str(v) if isinstance(v, ScalarString) else v
     if isinstance(v, datetime.datetime):
-        return v.isoformat(" ")
+        return Plain(written(v))
     if isinstance(v, datetime.date):
-        return v.isoformat()
+        return Plain(written(v))
     if isinstance(v, (set, frozenset)):
         return Tagged("tag:yaml.org,2002:set", dict.fromkeys(v))
     raise RepresenterError(f"cannot represent an object of type {type(v).__name__}")
@@ -273,10 +299,8 @@ def scalar(v: Any, lay: Layout, parent: int, body: int, key: bool = False) -> An
         return v.exact
     if isinstance(v, float):
         return dumps(float(v))[:-1]
-    if isinstance(v, datetime.datetime):
-        return v.isoformat(" ")
     if isinstance(v, datetime.date):
-        return v.isoformat()
+        return written(v)
     # bytes, Tagged and the like: whatever the library writes for them.
     text = dumps(_leaf(v))[:-1]
     if "\n" not in text:
@@ -318,17 +342,15 @@ def _flow_wanted(c: Any, lay: Layout) -> bool:
     if x is not None and x.flow is not None:
         return x.flow
     if lay.flow is None:
-        items = c.values() if isinstance(c, Mapping) else c
+        items = own(c).values() if isinstance(c, Mapping) else c
         return not any(_is_collection(i) for i in items)
     return lay.flow
 
 
 def _flow_leaf(v: Any) -> str:
     """One scalar as it may stand inside a flow collection."""
-    if isinstance(v, datetime.datetime):
-        return v.isoformat(" ")
     if isinstance(v, datetime.date):
-        return v.isoformat()
+        return written(v)
     v = _leaf(v)
     # The library writes the scalar for a place where flow indicators matter.
     return dumps([v], flow=True)[1:-2]
@@ -346,7 +368,7 @@ def _flow_text(c: Any) -> str:
         path.add(id(node))
         if isinstance(node, Mapping):
             out.append("{")
-            stack.append([iter(node.items()), "}", True, node, True])
+            stack.append([iter(_items(node)), "}", True, node, True])
         else:
             out.append("[")
             stack.append([iter(node), "]", False, node, True])
@@ -365,7 +387,10 @@ def _flow_text(c: Any) -> str:
         fr[4] = False
         if fr[2]:
             k, v = item
-            out.append(_flow_text(k) if _is_collection(k) else _flow_leaf(k))
+            if type(k) is StyledStr:
+                out.append(str(k))
+            else:
+                out.append(_flow_text(k) if _is_collection(k) else _flow_leaf(k))
             out.append(": ")
         else:
             v = item
@@ -389,6 +414,8 @@ def fast_ok(value: Any, lay: Layout) -> bool:
     stack = [value]
     while stack:
         n = stack.pop()
+        if isinstance(n, MergedMap):
+            return False
         if isinstance(n, dict):
             x = getattr(n, "_x", None)
             if x is not None and (x.pending() or x.flow is not None or x.anchor):
@@ -451,7 +478,7 @@ class _Frame:
     def __init__(self, node: Any, col: int, pend: str, content: int = 0) -> None:
         self.node = node
         self.is_map = isinstance(node, Mapping)
-        self.it = iter(node.items()) if self.is_map else enumerate(node)
+        self.it = iter(_items(node)) if self.is_map else enumerate(node)
         self.ind = " " * col  # indentation of the entries
         self.dash = col
         self.content = content  # column of what follows a "- "
@@ -567,6 +594,8 @@ def _block(root: Any, lay: Layout) -> str:
 
 
 def _key_text(k: Any, lay: Layout) -> str:
+    if type(k) is StyledStr:
+        return str(k)  # the merge key, plain
     if _is_collection(k):
         return _flow_text(k)
     r = scalar(k, lay, 0, 0, key=True)

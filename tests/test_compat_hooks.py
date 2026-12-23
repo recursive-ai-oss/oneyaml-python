@@ -403,11 +403,11 @@ def test_a_recursive_request_is_an_error_not_a_loop(api):
 
 
 def test_python_tags_stay_refused_whatever_is_registered(api):
-    with pytest.raises(cy.ConstructorError, match="Python code"):
+    with pytest.raises(cy.ConstructorError, match="Python object"):
         cy.load("!!python/object/apply:os.getcwd []", cy.UnsafeLoader)
     cy.UnsafeLoader.add_constructor("!other", lambda ld, n: 1)
     try:
-        with pytest.raises(cy.ConstructorError, match="Python code"):
+        with pytest.raises(cy.ConstructorError, match="Python object"):
             cy.load("[!other x, !!python/name:os.system]", cy.UnsafeLoader)
     finally:
         del cy.UnsafeLoader.yaml_constructors["!other"]

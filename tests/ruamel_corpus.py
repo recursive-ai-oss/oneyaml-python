@@ -118,7 +118,8 @@ def _paths(data: Any) -> list[tuple[tuple, Any]]:
         path, node = stack.pop()
         out.append((path, node))
         if isinstance(node, dict):
-            stack.extend(((*path, k), v) for k, v in node.items())
+            # A round-trip tree does not have "<<" as a key, in either library.
+            stack.extend(((*path, k), v) for k, v in node.items() if k != "<<")
         elif isinstance(node, list):
             stack.extend(((*path, i), v) for i, v in enumerate(node))
     return out
@@ -280,8 +281,11 @@ def _lc_table(data: Any) -> list:
         out.append((path, "start", (node.lc.line, node.lc.col)))
         for k in node if isinstance(node, dict) else range(len(node)):
             if isinstance(node, dict):
-                out.append((path, "key", tuple(node.lc.key(k))))
-                out.append((path, "value", tuple(node.lc.value(k))))
+                try:
+                    out.append((path, "key", tuple(node.lc.key(k))))
+                    out.append((path, "value", tuple(node.lc.value(k))))
+                except (KeyError, TypeError):  # a merged key has no place, in either library
+                    out.append((path, "merged", k))
             else:
                 out.append((path, "item", tuple(node.lc.item(k))))
     return out

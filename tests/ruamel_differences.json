@@ -187,10 +187,6 @@
   "native": "ruamel reads a different value",
   "pure": "ruamel reads a different value"
  },
- "rt:own/roundtrip/realistic-compose-with-merge-keys": {
-  "native": "rt keeps a merge key as an ordinary key; ruamel merges it",
-  "pure": "rt keeps a merge key as an ordinary key; ruamel merges it"
- },
  "rt:own/roundtrip/tabs-as-separation": {
   "native": "ruamel rejects input that YAML 1.2 accepts",
   "pure": "ruamel rejects input that YAML 1.2 accepts"
@@ -274,14 +270,6 @@
  "rt:own/schema/mapping-as-a-mapping-key": {
   "native": "ruamel reads a different value",
   "pure": "ruamel reads a different value"
- },
- "rt:own/schema/merge-key-in-a-flow-mapping-is-an-ordinary-key": {
-  "native": "rt keeps a merge key as an ordinary key; ruamel merges it",
-  "pure": "rt keeps a merge key as an ordinary key; ruamel merges it"
- },
- "rt:own/schema/merge-key-is-an-ordinary-key": {
-  "native": "rt keeps a merge key as an ordinary key; ruamel merges it",
-  "pure": "rt keeps a merge key as an ordinary key; ruamel merges it"
  },
  "rt:own/schema/unresolved-tag-is-kept": {
   "native": "rt reads a tagged node as oneyaml.Tagged; ruamel wraps it in its own types",

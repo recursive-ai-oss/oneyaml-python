@@ -33,6 +33,8 @@ _PLAIN_BAD = re.compile(
     r"|^(?:---|\.\.\.)"  # document markers
 )
 _FLOW_BAD = re.compile(r"[,\[\]{}:]")
+# A date with a time: its colons stand before digits, which is plain in flow style too.
+_TIME = re.compile(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]| +)[0-9][0-9:. Zz+-]*(?<![: ])\Z")
 _SQ_BAD = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]")
 _DQ_NEEDS = re.compile('[\\\\"\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]')
 _DQ_NAMES = {
@@ -246,7 +248,10 @@ def scalar_inline(
             if single_ok(s):
                 return single_quoted(s), "'", s
             return double_quoted(s), '"', s
-        plain = plain_ok(s, flow, key, tagged) and (tagged or kept or asked_plain or not misread(s))
+        strict = flow and not (asked_plain and _TIME.match(s))
+        plain = plain_ok(s, strict, key, tagged) and (
+            tagged or kept or asked_plain or not misread(s)
+        )
         if type(hint) is tuple:  # from the siblings: which one counts depends on the string
             hint = hint[plain]
             if hint is not None:
