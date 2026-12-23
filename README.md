@@ -20,7 +20,8 @@ changes; a native backend and a pure-Python one sit behind the same API.
   comments stay where they were
   ([documents and edits](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/guide.md#documents-and-edits)).
 - **JSON Patch and merge patch on YAML.** RFC 6902 and RFC 7396 patches apply
-  to a YAML file all or nothing, and keep its layout and comments
+  to a YAML file all or nothing, and what they don't touch keeps its layout
+  and comments
   ([patches](https://github.com/recursive-ai-oss/oneyaml-python/blob/main/docs/guide.md#patches)).
 - **YAML 1.2 by default.** `yes` is a string and `0755` is the integer 755;
   `<<` merge keys are there when you ask for them. Checked against the yaml-test-suite
