@@ -1769,6 +1769,9 @@ def remove_node(doc: Doc, loc: Loc) -> None:
         hi = r + doc.sz[r]
     check_anchors_free(doc, lo, hi, None)
     n = T.count_items(doc, p)
+    if n == 1 and doc.sty[p] == "f" and "#" in _flow_cut(doc, loc, lo, is_map)[2]:
+        _remove_flow(doc, loc, lo, hi, is_map)  # a comment stays, and the brackets with it
+        return
     if n == 1:
         # the collection would be empty: it becomes {} or []
         pl = Loc()
@@ -1932,9 +1935,26 @@ def _next_start(doc: Doc, p: int, lo: int, hi: int, is_map: bool) -> int:
     return dash_of(doc, p, 1, doc.en[lo])
 
 
-def _remove_flow(doc: Doc, loc: Loc, lo: int, hi: int, is_map: bool) -> None:
+# The commas between flow entries, and the comments, in which a comma is only text.
+_SEPARATORS = re.compile(r"#[^\r\n]*|,").finditer
+# What follows a flow entry on its line: its comma and its comment.
+_ENTRY_TAIL = re.compile(r"[ \t]*(,)?[ \t]*(?:#[^\r\n]*)?").match
+
+
+def _without_comma(text: str, a: int, b: int) -> str | None:
+    """``text[a:b]``, what is between two flow entries, without its comma; None without one."""
+    for m in _SEPARATORS(text, a, b):
+        if m[0] == ",":
+            return text[a : m.start()] + text[m.end() : b]
+    return None
+
+
+def _flow_cut(doc: Doc, loc: Loc, lo: int, is_map: bool) -> tuple[int, int, str]:
+    """``(a, b, new)``: how the text of a flow collection changes when the entry at row ``lo``
+    goes. A comment goes with the entry when it stands directly above it, at the end of its
+    line, or below it and indented deeper; every other comment stays."""
+    text = doc.text
     p = loc.parent
-    anc = loc.anc
     if is_map:
         ents = members(doc, p)
         spans = [(entry_start(doc, k), max(doc.en[v], doc.en[k])) for k, v in ents]
@@ -1944,15 +1964,61 @@ def _remove_flow(doc: Doc, loc: Loc, lo: int, hi: int, is_map: bool) -> None:
         spans = [(doc.ps[c], doc.en[c]) for c in kids]
         idx = kids.index(loc.row)
     s, e = spans[idx]
-    if idx < len(spans) - 1:
-        a, b = s, spans[idx + 1][0]
-        new = ""
+    first, last = idx == 0, idx == len(spans) - 1
+    prev_e = doc.st[p] + 1 if first else spans[idx - 1][1]
+    stop = doc.en[p] - 1 if last else spans[idx + 1][0]
+    if "#" not in text[prev_e:s] and "#" not in text[e:stop]:
+        if not last:
+            return s, stop, ""
+        prev = (members(doc, p)[idx - 1][0] if is_map else items(doc, p)[idx - 1]) if idx else 0
+        spaced = text[e : e + 1] in (" ", "\t", "\r", "\n")
+        return prev_e, e, " " if idx and not spaced and _bare_mark(doc, prev, is_map) else ""
+    ls = line_start(text, s)
+    # A comma that leads the entry's line goes with it.
+    led = ls >= prev_e and text[ls:s].strip(" \t") == ","
+    own = led or (ls >= prev_e and only_blanks_before(text, s))
+    line = text[ls : line_end(text, s)]
+    column = col(text, s) if own else len(line) - len(line.lstrip(" \t"))
+    lead = leading_comments_start(doc, ls, column, not first) if own else s
+    tail = _ENTRY_TAIL(text, e)
+    end = tail.end()
+    whole = text[end : end + 1] in ("\r", "\n")
+    if whole:
+        j = next_line(text, end)
+        while j < stop:
+            k = line_end(text, j)
+            body = text[j:k].lstrip(" \t")
+            if not body.startswith("#") or k - j - len(body) <= column:
+                break
+            end, j = k, next_line(text, k)
+        if own:
+            end = next_line(text, end)
+    before, after = text[prev_e:lead], text[end:stop]
+    if not last and lead == s and "#" not in after:
+        return s, stop, ""  # every comment here is the entry's own
+    if not led and tail[1] is None:  # its comma is further on, or the one before it goes
+        rest = _without_comma(text, end, stop)
+        if rest is not None:
+            after = rest
+        elif not first:
+            cut = _without_comma(text, prev_e, lead)
+            before = before if cut is None else cut
+    if not whole:
+        new = before + (text[ls:s] if own else "") + after
+        if last and not after and "#" not in before.rstrip().rpartition("\n")[2]:
+            new = before.rstrip()  # the closing bracket joins the entry that is now last
     else:
-        a, b = spans[idx - 1][1], e
-        prev = ents[idx - 1][0] if is_map else kids[idx - 1]
-        spaced = doc.text[b : b + 1] in (" ", "\t", "\r", "\n")
-        new = " " if not spaced and _bare_mark(doc, prev, is_map) else ""
-    splice(doc, a, b, new, lo, hi, None, anc)
+        new = (before if own else before.rstrip(" \t")) + after
+    if not first and new[:1] not in (" ", "\t", "\r", "\n"):
+        prev = members(doc, p)[idx - 1][0] if is_map else items(doc, p)[idx - 1]
+        if _bare_mark(doc, prev, is_map):
+            new = " " + new
+    return prev_e, stop, new
+
+
+def _remove_flow(doc: Doc, loc: Loc, lo: int, hi: int, is_map: bool) -> None:
+    a, b, new = _flow_cut(doc, loc, lo, is_map)
+    splice(doc, a, b, new, lo, hi, None, loc.anc)
 
 
 def _braces_for_pair(doc: Doc, p: int, anc: list[int]) -> None:

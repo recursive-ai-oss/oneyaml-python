@@ -254,10 +254,19 @@ class Patcher:
         """Merge ``patch`` in, as the operations it amounts to made one after the other:
         ``settle`` follows each, as in ``apply_patch``."""
         doc = self.doc
+        # Steps refused because they take away an anchor that is in use: the patch may replace
+        # or remove the alias later, and its members have no order.
+        waiting: list[tuple[Callable[..., None], tuple, E.Refusal]] = []
 
         def step(edit: Callable[..., None], *args: Any) -> None:
             was_open = E.open_end(doc)
-            edit(*args)
+            try:
+                edit(*args)
+            except E.Refusal as refusal:
+                if refusal.category != "refused-alias":
+                    raise
+                waiting.append((edit, args, refusal))
+                return
             settle(was_open)
 
         if type(patch) is not dict:
@@ -305,6 +314,13 @@ class Patcher:
                     loc = E.locate(doc, toks)
                     r = loc.row
             work.extend(reversed(nested))
+        while waiting:
+            again, waiting = waiting, []
+            # Last first: an alias comes after its anchor, so a chain of them unwinds at once.
+            for edit, args, _ in reversed(again):
+                step(edit, *args)
+            if len(waiting) == len(again):
+                raise waiting[-1][2]
 
 
 def _as_written(doc: Doc, r: int, cap: int | None, wide: dict) -> Any:

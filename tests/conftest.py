@@ -457,6 +457,37 @@ NATIVE_DOCUMENT_DEVIATIONS.update(
 )
 
 
+# Removals from flow collections, and merge patches that take an anchor with its aliases.
+NATIVE_DOCUMENT_DEVIATIONS.update(
+    {
+        (test, "native-" + case): why
+        for test, why, cases in (
+            (
+                "test_a_removed_flow_entry_takes_its_comments_only",
+                "the native engine gives the comments around a flow entry to another one",
+                (
+                    "trailing comma",
+                    "the one before keeps its own",
+                    "indented below, last",
+                    "shared line",
+                ),
+            ),
+            (
+                "test_a_merge_patch_may_take_an_anchor_with_its_aliases",
+                "the native engine refuses to remove an anchor before its aliases are gone",
+                (
+                    "alias removed later",
+                    "several aliases, all go",
+                    "a chain of anchors",
+                    "anchor inside a replaced value",
+                ),
+            ),
+        )
+        for case in cases
+    }
+)
+
+
 def _mark_native_engine_deviations(items):
     for item in items:
         spec = getattr(item, "callspec", None)
