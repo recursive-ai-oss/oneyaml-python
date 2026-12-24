@@ -1,0 +1,116 @@
+name: quick
+
+# The fast check for pushes to branches that ci.yml does not cover.
+on:
+  push:
+    branches-ignore: [main, 'ci-check/**', 'release/**']
+    paths-ignore: ['README.md', 'docs/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  UV_PYTHON_PREFERENCE: only-managed
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The public-repository guards: they read the repository history and use a secret.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          python-version: '3.13'
+          # This job installs no packages, and saving a cache that was never created fails the job.
+          enable-cache: false
+      - name: Pushed range
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          # A pull request checks base..head, a push before..after. Everything else
+          # (a new branch, a before commit that is gone, a weekly run) checks what
+          # main does not have yet, or the newest commit when there is nothing.
+          base=$(git merge-base origin/main HEAD)
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then base=$(git rev-parse HEAD~1); fi
+          range="$base..HEAD"
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE_SHA..$HEAD_SHA"
+          elif [ -n "$BEFORE" ] && [ -n "${BEFORE//0/}" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$PUSH_SHA"
+          fi
+          echo "range=$range" >> "$GITHUB_OUTPUT"
+          echo "checking $range"
+      - name: Public-text patterns
+        env:
+          PATTERNS: ${{ secrets.PUBLICTEXT_PATTERNS }}
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+        run: |
+          # The patterns are not in the repository. Without the secret the next
+          # steps fail on purpose rather than pass unchecked, with one exception: a
+          # pull request from a fork gets no secrets, so there the private patterns
+          # are skipped with a notice and only the generic checks run.
+          if [ -n "$PATTERNS" ]; then
+            f="$RUNNER_TEMP/publictext-patterns.txt"
+            printf '%s\n' "$PATTERNS" > "$f"
+            echo "PUBLICTEXT_PATTERNS=$f" >> "$GITHUB_ENV"
+          elif [ "$FORK_PR" = true ]; then
+            echo "PUBLICTEXT_ALLOW_MISSING=true" >> "$GITHUB_ENV"
+            echo "::notice::Pull request from a fork: the private public-text patterns are not available, so only the generic checks ran. A maintainer runs the full check."
+          else
+            echo "::error::The PUBLICTEXT_PATTERNS secret is not available"
+          fi
+      - name: Public text, whole tree
+        run: python tools/publictext.py --tree
+      - name: Public text, commit messages
+        env:
+          RANGE: ${{ steps.range.outputs.range }}
+        run: python tools/publictext.py --commits "$RANGE"
+      - name: Secret scan
+        env:
+          RANGE: ${{ steps.range.outputs.range }}
+        run: python tools/secretscan.py --range "$RANGE"
+
+  # The suite on both backends, on the current interpreter.
+  # The timeout is far above the slowest healthy job, so a hang fails in minutes, not hours.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: test (3.13)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          python-version: '3.13'
+      - name: Environment
+        run: |
+          uv venv -q -p 3.13 .venv
+          uv pip install -q --python .venv --group dev
+      - name: Install (native build)
+        run: |
+          .venv/bin/maturin build -q --profile dev -o wheels -i .venv/bin/python
+          uv pip install -q --python .venv --no-deps wheels/*.whl
+      # Both steps include the slow-marked stress tests that the local gate leaves out.
+      - name: Tests, native backend
+        run: ONEYAML_BACKEND=native .venv/bin/python -m pytest -q -n auto -m "slow or not slow"
+      - name: Tests, pure backend
+        run: ONEYAML_BACKEND=pure .venv/bin/python -m pytest -q -n auto -m "slow or not slow"

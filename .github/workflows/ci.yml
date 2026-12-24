@@ -1,20 +1,25 @@
 name: ci
 
-# Linux only: the public-text and secret checks (they need the repository history and a secret) and the suite on Python 3.13 with both
-# backends. Formatting and static analysis, the other interpreters and PyPy, and the wheel builds run on self-hosted test machines and
-# report as commit statuses (`matrix/*`). release.yml builds and audits every wheel itself.
-# Runs on pushes to main and on pull requests; release candidates and other branches are tested on the self-hosted test machines.
+# Every check, for main, ci-check/** and release/** branches, pull requests to main, manual runs and once a week.
+# Other branches run quick.yml.
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci-check/**', 'release/**']
+    paths-ignore: ['README.md', 'docs/**']
   pull_request:
+    branches: [main]
+    paths-ignore: ['README.md', 'docs/**']
+  workflow_dispatch:
+  schedule:
+    - cron: '31 4 * * 2'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces a running one, except on main, where every commit keeps its own run.
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -25,7 +30,7 @@ defaults:
     shell: bash
 
 jobs:
-  # The public-repository guards: they read the repository history and use a secret.
+  # Formatting, static analysis and the public-repository guards.
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -37,8 +42,20 @@ jobs:
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           python-version: '3.13'
-          # This job installs no packages, and saving a cache that was never created fails the job.
-          enable-cache: false
+      - name: Dev tools
+        run: |
+          uv venv -q .venv
+          uv pip install -q --python .venv --group dev
+      - name: ruff
+        run: |
+          .venv/bin/ruff check .
+          .venv/bin/ruff format --check .
+      - name: cargo fmt
+        run: cargo fmt --check
+        working-directory: native
+      - name: cargo clippy
+        run: cargo clippy --profile dev -- -D warnings
+        working-directory: native
       - name: Pushed range
         id: range
         env:
@@ -48,9 +65,12 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_SHA: ${{ github.sha }}
         run: |
-          # A pull request checks base..head. A push checks before..after, or the
-          # whole history for a new branch or a before commit that is gone.
-          range=HEAD
+          # A pull request checks base..head, a push before..after. Everything else
+          # (a new branch, a before commit that is gone, a weekly run) checks what
+          # main does not have yet, or the newest commit when there is nothing.
+          base=$(git merge-base origin/main HEAD)
+          if [ "$base" = "$(git rev-parse HEAD)" ]; then base=$(git rev-parse HEAD~1); fi
+          range="$base..HEAD"
           if [ "$EVENT" = pull_request ]; then
             range="$BASE_SHA..$HEAD_SHA"
           elif [ -n "$BEFORE" ] && [ -n "${BEFORE//0/}" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
@@ -88,29 +108,54 @@ jobs:
           RANGE: ${{ steps.range.outputs.range }}
         run: python tools/secretscan.py --range "$RANGE"
 
-  # The suite on both backends, on the current interpreter.
+  # The suite on both backends. While the repository is private only three
+  # interpreters run; once it is public the whole list does, with no edit here.
+  # "native: false" runs the pure backend alone (no native wheel for that interpreter).
   # The timeout is far above the slowest healthy job, so a hang fails in minutes, not hours.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    name: test (3.13)
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event.repository.private && '[{"python":"3.10","native":true},{"python":"3.13","native":true},{"python":"3.14t","native":true}]' || '[{"python":"3.10","native":true},{"python":"3.11","native":true},{"python":"3.12","native":true},{"python":"3.13","native":true},{"python":"3.14","native":true},{"python":"3.14t","native":true},{"python":"3.15","native":true,"experimental":true},{"python":"pypy3.11","native":false}]') }}
+    name: test (${{ matrix.python }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
       - name: Environment
         run: |
-          uv venv -q -p 3.13 .venv
+          uv venv -q -p "${{ matrix.python }}" .venv
           uv pip install -q --python .venv --group dev
       - name: Install (native build)
+        if: matrix.native
         run: |
           .venv/bin/maturin build -q --profile dev -o wheels -i .venv/bin/python
           uv pip install -q --python .venv --no-deps wheels/*.whl
+      - name: Install (pure wheel)
+        if: ${{ !matrix.native }}
+        run: |
+          .venv/bin/python tools/build_pure.py wheels
+          uv pip install -q --python .venv --no-deps wheels/*.whl
       # Both steps include the slow-marked stress tests that the local gate leaves out.
       - name: Tests, native backend
+        if: matrix.native
         run: ONEYAML_BACKEND=native .venv/bin/python -m pytest -q -n auto -m "slow or not slow"
       - name: Tests, pure backend
+        env:
+          ONEYAML_TEST_BACKENDS: ${{ matrix.native && 'native,pure' || 'pure' }}
         run: ONEYAML_BACKEND=pure .venv/bin/python -m pytest -q -n auto -m "slow or not slow"
+
+  # Release-profile wheels for every platform (Linux, Windows, macOS), each installed into a fresh
+  # environment and tested.
+  wheels:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/wheels.yml
+    with:
+      full: true

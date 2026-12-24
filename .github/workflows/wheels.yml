@@ -1,8 +1,8 @@
 name: wheels
 
 # Builds the release wheels and tests each one: a native wheel for every supported
-# interpreter on every platform, plus the pure-Python wheel. Called by ci.yml (one
-# platform, to keep pull requests quick) and by release.yml (everything).
+# interpreter on every platform, plus the pure-Python wheel. Called by ci.yml and
+# release.yml.
 #
 # Native wheels are per interpreter, not abi3: free-threaded CPython has no stable ABI.
 # PyPy gets the pure wheel. Every wheel is installed into a fresh environment and run
