@@ -4,11 +4,11 @@ held to the alias byte budget, together with what aliases copy."""
 import io
 import threading
 import time
-import tracemalloc
 
 import pytest
 
 import oneyaml
+from conftest import traced_peak
 from oneyaml import LimitError, Limits, YAMLError, _api
 from oneyaml.compat import pyyaml
 from oneyaml.compat.ruamel import YAML
@@ -284,12 +284,9 @@ def test_a_refused_tag_is_never_built(api):
     text += "".join(f"- !e!t{i} v\n" for i in range(1000))
     lim = budget(1 << 20)
     for name in ("loads", "parse", "parse_float", "tags used"):
-        tracemalloc.start()
-        try:
+        with traced_peak() as traced:
             result = outcome(ROUTES[name], text, lim)
-            peak = tracemalloc.get_traced_memory()[1]
-        finally:
-            tracemalloc.stop()
+            peak = traced()
         assert result == ("limit", 13, 3)
         assert peak < 8 << 20, (name, peak)
 
@@ -633,9 +630,6 @@ def test_a_view_charges_a_tag_in_a_copied_collection_once(api):
 def test_placing_an_error_builds_no_tag_text(api):
     head = "%TAG !e! tag:" + "p" * 100_000 + "\n---\n"
     text = "? \n? \n...\n" + head + "- !e!t v\n" * 1000
-    tracemalloc.start()
-    try:
+    with traced_peak() as traced:
         assert outcome(oneyaml.loads_all, text, limits=budget(1_000_000))[0] == "duplicate-key"
-        assert tracemalloc.get_traced_memory()[1] < 20_000_000
-    finally:
-        tracemalloc.stop()
+        assert traced() < 20_000_000

@@ -32,6 +32,7 @@ from .._limits import _NONE, shared_budget_message
 from .._pure._construct import (
     _OPEN,
     _SHARED,
+    WideKeys,
     _check_sizes,
     _check_tag,
     _map_last_wins,
@@ -301,7 +302,7 @@ class _Doc:
         # Collections measured so far (the key-depth check reads it) and floats too wide for
         # a double (a key may not be one), and keys shared across the document.
         self.info: dict[int, Any] = {}
-        self.wide: dict[int, float] = {}
+        self.wide: dict[int, float] = WideKeys()
         self.keys: dict[str, str] = {}
 
 

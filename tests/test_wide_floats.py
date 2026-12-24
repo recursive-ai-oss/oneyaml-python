@@ -170,3 +170,28 @@ def test_the_compat_modules_write_the_number(api, dump):
         assert "1.0e+400" in text
     # PyYAML sorts the keys of a mapping.
     assert sorted(exact(oneyaml.parse(dump({k: "v" for k in keys})))) == sorted(exact(keys))
+
+
+# PyPy gives equal floats one identity: a float written plainly must not be taken for the
+# one past a double that reads as the same value.
+TWINS = [
+    "- 1.0e+999\n- {.inf: 1}\n",
+    "- 1.0e-999\n- &k 0.0\n- {*k : 1, b: {0.0: 2}}\n",
+    "a: !!float '-1.0e+999'\nb: {-.inf: 1, c: 2}\n",
+]
+
+
+@pytest.mark.parametrize("text", TWINS, ids=["plain", "alias", "tagged"])
+def test_a_float_is_not_taken_for_an_equal_one_past_a_double(api, text):
+    value = api.loads(text)
+    assert oneyaml.parse(text).to_python() == value
+    assert api.loads(text, merge_keys=True) == value
+    assert pyyaml.safe_load(text) == value
+
+
+def test_a_merge_does_not_hide_which_key_is_past_a_double(api):
+    text = "- 1e-999\n- &m {x: 1}\n- {<<: *m, 0.0: 2}\n"
+    assert api.loads(text, merge_keys=True)[2] == {"x": 1, 0.0: 2}
+    with pytest.raises(YAMLError) as info:
+        api.loads("- &m {x: 1}\n- {<<: *m, 1e-999: 2}\n", merge_keys=True)
+    assert (info.value.category, info.value.line) == ("limit", 2)

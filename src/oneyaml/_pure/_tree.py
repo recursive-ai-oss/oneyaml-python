@@ -55,6 +55,7 @@ from ._resolve import (
     Fail,
     big_int,
     long_tag,
+    written_nonzero,
 )
 from ._resolve import number as _number
 from ._resolve import tagged_scalar as _tagged_scalar
@@ -518,7 +519,7 @@ def _check_keys(text: str, docs: list[Doc], events: list[tuple]) -> None:
                     if kv is not _NOPE and kv == kv and not isinstance(kv, (list, dict)):
                         # 1, 1.0 and true are three keys in a document: the type is part of it
                         ident = (type(kv), kv if doc.collisions is None else _unaligned(kv))
-                        if id(kv) in wide:
+                        if type(kv) is float and id(kv) in wide and written_nonzero(val[at]):
                             # Keys a double cannot hold differ by the number written.
                             ident = (None, _exact(val[at]))
                         if ident in seen:
@@ -687,7 +688,7 @@ def key_value(
         # ``exact_scalar`` written out: this runs once for every key of a listing.
         wide: dict[int, float] = {}
         v = scalar_value(doc, row, cap, wide)
-        return WideFloat(v, doc.val[row]) if wide else v
+        return WideFloat(v, doc.val[row]) if wide and written_nonzero(doc.val[row]) else v
     if K_ALIAS in doc.kind[row : row + doc.sz[row]]:
         v = value_of(doc, row, limits or _DEFAULT_LIMITS, charged=charged, read=exact_scalar)
     else:
@@ -873,7 +874,7 @@ def scalar_value(doc: Doc, row: int, cap: int | None, wide: dict | None = None) 
 def exact_scalar(doc: Doc, row: int, cap: int | None, wide: dict) -> Any:
     """``scalar_value``, with a float a double cannot hold kept as the number it is."""
     v = scalar_value(doc, row, cap, wide)
-    if type(v) is float and id(v) in wide:
+    if type(v) is float and id(v) in wide and written_nonzero(doc.val[row]):
         return WideFloat(v, doc.val[row])
     return v
 
@@ -1257,7 +1258,11 @@ def _make_map(doc: Doc, row: int, items: list, wide: dict[int, float]) -> dict:
     if wide:
         j = row + 1
         for k in ks:
-            if type(k) is float and id(k) in wide:
+            if (
+                type(k) is float
+                and id(k) in wide
+                and written_nonzero(doc.val[follow(doc, j) if doc.kind[j] == K_ALIAS else j])
+            ):
                 raise _Fail(
                     "a float key is outside the range of a double and cannot be told apart "
                     "from its neighbours there",

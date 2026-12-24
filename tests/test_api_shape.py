@@ -3,6 +3,7 @@
 import copy
 import dataclasses
 import io
+import json
 import sys
 
 import pytest
@@ -412,3 +413,39 @@ def test_patch_text_past_what_json_reads_is_a_limit_error(api):
         with pytest.raises(PatchError) as e:
             doc.merge_patch(text)
         assert e.value.category == "limit" and str(doc) == "a: 1\n"
+
+
+# ``json.loads`` recurses: how deep it reads depends on the interpreter and on the caller's
+# stack. The result of a patch must not.
+JSON_TEXTS = [
+    '[{"op": "add", "path": "/k", "value": [1, -2.5e1, true, null, {}, [], {"x": "\\u00e9"}]}]',
+    ' { "k" : { "a" : [ 1 , 2 ] } } ',
+    '{"a": 1, "a": 2}',
+    '{"a": [1,]}',
+    '{"a" 1}',
+    "{a: 1}",
+    "[1] x",
+    "[NaN]",
+    "[[",
+    "",
+    '{"k": 1}'.encode("utf-16"),
+    b"\xff\xfe\x00",
+]
+
+
+@pytest.mark.parametrize("text", JSON_TEXTS)
+def test_patch_text_reads_alike_when_json_gives_up(api, monkeypatch, text):
+    def outcome():
+        doc = oneyaml.parse("a: 1\n")
+        try:
+            doc.merge_patch(text) if text[:1] != "[" else doc.patch(text)
+        except PatchError as e:
+            return e.category
+        return str(doc)
+
+    def give_up(*args, **kwargs):
+        raise RecursionError
+
+    expected = outcome()
+    monkeypatch.setattr(json, "loads", give_up)
+    assert outcome() == expected

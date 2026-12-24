@@ -1,5 +1,6 @@
 import importlib
 import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,24 @@ from oneyaml import _api
 # have no native wheel. By default both run, and a missing native module is a failure.
 BACKENDS = tuple(os.environ.get("ONEYAML_TEST_BACKENDS", "native,pure").split(","))
 HAS_NATIVE = "native" in BACKENDS
+
+
+@contextmanager
+def traced_peak():
+    """The most memory the block held, asked for by calling what is yielded inside it.
+
+    PyPy has no tracemalloc: there the block runs and the peak reads as nothing.
+    """
+    try:
+        import tracemalloc
+    except ImportError:
+        yield lambda: 0
+        return
+    tracemalloc.start()
+    try:
+        yield lambda: tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
 
 
 def pytest_configure(config):

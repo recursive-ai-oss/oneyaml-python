@@ -10,11 +10,11 @@ import builtins
 import importlib
 import io
 import sys
-import tracemalloc
 
 import pytest
 
 import oneyaml
+from conftest import traced_peak
 from oneyaml import Limits, Tagged, YAMLError, _api, _pure
 from oneyaml._types import WideFloat
 from oneyaml.compat import pyyaml
@@ -466,6 +466,7 @@ VALUE_GAP = "the engine counts the value of a copied scalar, not the text writte
 ESCAPES_GAP = "the engine writes a copied string anew, not with the text it has"
 
 
+@pytest.mark.native_only
 @pytest.mark.parametrize("op", ["copy", "move"])
 @pytest.mark.parametrize("shape", COPIED)
 def test_both_backends_refuse_a_patch_at_the_same_size(monkeypatch, request, shape, op):
@@ -592,6 +593,7 @@ READS = {
 }
 
 
+@pytest.mark.native_only
 @pytest.mark.parametrize("node", NUMBERS)
 def test_an_alias_to_a_number_costs_the_same_in_every_reader(monkeypatch, node):
     texts = (
@@ -653,13 +655,10 @@ def test_a_refused_copy_never_builds_the_whole_text(monkeypatch):
     # A short line that takes 4 MB written out in block style.
     limits = Limits(depth=10_000, alias_bytes=(0, 100_000))
     doc = oneyaml.parse(nested_mapping(2000), limits=limits)
-    tracemalloc.start()
-    try:
+    with traced_peak() as traced:
         with pytest.raises(oneyaml.PatchError):
             doc.patch([{"op": "copy", "from": "/a", "path": "/b"}])
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+        peak = traced()
     assert peak < 3 * 10**6
 
 
@@ -675,13 +674,10 @@ def test_a_refused_copy_of_a_block_scalar_never_builds_it(monkeypatch, last):
     text = "s: |\n" + "  x\n" * 20_000 + deep_block(500)
     doc = oneyaml.parse(text, limits=Limits(alias_bytes=(0, 300_000)))
     path = "/d" + "/k" * 499 + "/" + last
-    tracemalloc.start()
-    try:
+    with traced_peak() as traced:
         with pytest.raises(oneyaml.PatchError) as refused:
             doc.patch([{"op": "copy", "from": "/s", "path": path}])
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
+        peak = traced()
     assert refused.value.category == "limit"
     assert str(doc) == text
     assert peak < 6 * 10**6
@@ -717,6 +713,7 @@ WRITTEN = {
 COUNTS_THE_VALUE = ("quoted", "escaped", "long integer")
 
 
+@pytest.mark.native_only
 @pytest.mark.parametrize("shape", WRITTEN)
 def test_both_backends_charge_a_copied_scalar_alike(monkeypatch, request, shape):
     if shape in COUNTS_THE_VALUE:

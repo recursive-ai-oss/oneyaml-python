@@ -60,6 +60,7 @@ from ._resolve import (
     long_tag,
     number,
     tagged_scalar,
+    written_nonzero,
 )
 from ._resolve import _WRONG_FOR_COLLECTION as _WRONG_COLLECTION
 from ._resolve11 import (
@@ -402,7 +403,7 @@ def _build(  # noqa: C901
     hooks: tuple | None = None,
 ) -> list[Any]:
     nf, nfloor, bf, bfloor = budget
-    wide: dict[int, float] = {}
+    wide: dict[int, float] = WideKeys()
     keys_seen: dict[str, str] = {}
     intern_key = keys_seen.setdefault
     anchors: dict[str, Any] = {}
@@ -741,6 +742,64 @@ def _tag_collection(tag: str, v: Any, is_map: bool, e0: tuple) -> Any:
     return Tagged(tag, v)
 
 
+class WideKeys(dict):
+    """The floats read so far that a double cannot hold, by identity, and which keys of which
+    mapping are written as one. The second is worked out only when a key looks like one of the
+    floats: always a real one on CPython, but on PyPy perhaps only equal to one."""
+
+    events: list | None = None
+
+    def is_key(self, events: list[tuple], e0: tuple, index: int, count: int) -> bool:
+        """Whether the ``index``-th of the ``count`` keys of the mapping begun by ``e0`` is a
+        float that a double cannot hold."""
+        if self.events is not events:
+            self.events, self.keys_of = events, _wide_keys(events)
+        keys = self.keys_of.get(id(e0))
+        if keys is not None and count < len(keys):
+            keys = [k for k in keys if k is not None] or keys  # ``<<`` entries were merged
+        # A node a callback made has no events to ask.
+        return keys is None or index >= len(keys) or bool(keys[index])
+
+
+def _wide_keys(events: list[tuple]) -> dict[int, list]:
+    """For every mapping, by the identity of its first event: for each key, whether it writes a
+    number that is not zero, or None for a merge key. One pass over the events."""
+    found: dict[int, list] = {}
+    anchors: dict[str, bool] = {}
+    stack: list[list | None] = []  # per open collection: [keys, items seen] of a mapping
+    for e in events:
+        kind = e[0]
+        if kind in (MAP_END, SEQ_END):
+            stack.pop()
+            continue
+        if kind == SCALAR:
+            written: bool | None = written_nonzero(e[7])
+            if e[4] is not None:
+                anchors[e[4]] = written
+            if e[7] == "<<" and (
+                e[6] == ":" if e[5] is None else e[5] == "tag:yaml.org,2002:merge"
+            ):
+                written = None
+        elif kind == ALIAS:
+            written = anchors.get(e[3], False)
+        elif kind in (MAP_START, SEQ_START):
+            written = False
+        else:
+            if kind == DOC_END:
+                anchors.clear()
+            continue
+        if stack and (top := stack[-1]) is not None:
+            if not top[1] & 1:
+                top[0].append(written)
+            top[1] += 1
+        if kind == MAP_START:
+            found[id(e)] = keys = []
+            stack.append([keys, 0])
+        elif kind == SEQ_START:
+            stack.append(None)
+    return found
+
+
 def _map(buf, e0, e_end, events, info, wide, intern_key, cap=None):
     """The dict of a mapping from its alternating keys and values."""
     ks = buf[0::2]
@@ -788,7 +847,7 @@ def _map_slow(ks, vs, e0, events, info, wide, strict=True, cap=None):
         _check_keys(ks, events, e0, cap)
     d: dict[Any, Any] = {}
     for i, k in enumerate(ks):
-        if wide and type(k) is float and id(k) in wide:
+        if wide and type(k) is float and id(k) in wide and wide.is_key(events, e0, i, len(ks)):
             raise Fail(
                 "a float key is outside the range of a double and cannot be told apart "
                 "from its neighbours there",

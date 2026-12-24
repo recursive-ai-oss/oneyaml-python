@@ -95,12 +95,19 @@ def number(v: str, cap: int | None, wide: dict[int, float]) -> Any:
 _NONZERO = re.compile(r"[1-9]")
 
 
+def written_nonzero(text: str) -> bool:
+    """Whether the number ``text`` writes is not zero; ``.inf`` and ``.nan`` write none.
+
+    A float read as zero or infinity is one a double cannot hold exactly when this is true.
+    Being in ``wide`` does not settle that: PyPy gives equal floats one identity.
+    """
+    return _NONZERO.search(text.lower().split("e")[0]) is not None
+
+
 def _note_range(x: float, text: str, wide: dict[int, float]) -> None:
     """Remember a float that a double cannot hold: an overflow, or a non-zero that underflows."""
-    if x == 0.0:
-        mantissa = text.lower().split("e")[0]
-        if _NONZERO.search(mantissa) is None:
-            return
+    if x == 0.0 and not written_nonzero(text):
+        return
     wide[id(x)] = x
 
 
