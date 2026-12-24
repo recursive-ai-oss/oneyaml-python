@@ -13,6 +13,7 @@ import datetime
 import importlib
 import io
 import re
+import sys
 
 import pytest
 
@@ -928,6 +929,11 @@ except MemoryError:
 """
 
 
+@pytest.mark.skipif(
+    sys.implementation.name == "pypy",
+    reason="PyPy aborts the process when its allocator cannot get memory, instead of "
+    "raising MemoryError, so there is nothing for the library to catch",
+)
 @pytest.mark.slow
 def test_running_out_of_memory_is_a_memory_error_not_an_abort(api):
     import os
